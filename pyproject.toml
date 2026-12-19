@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dashcam-anticipation"
+version = "0.1.0"
+description = "Offline video ML benchmark for dashcam collision anticipation"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "av>=14",
+    "joblib>=1.4",
+    "numpy>=1.26",
+    "scikit-image>=0.25",
+    "scikit-learn>=1.5",
+]
+
+[project.scripts]
+dashcam = "dashcam_anticipation.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
