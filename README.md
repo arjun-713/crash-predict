@@ -2,7 +2,7 @@
 
 Predict whether a road-facing dashcam clip is approaching a collision or near miss using frames available before the event. The project evaluates models on recorded footage and produces a timestamped risk-score timeline for offline review.
 
-The first runnable model is a CPU baseline. It compares logistic regression on pooled RGB, dense optical flow, and both together, with the same video splits and time cutoffs. The next model will add a learned temporal encoder. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
+The benchmark compares three CPU baselines with three neural models that share a frozen ResNet-18 encoder. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
 
 ## Setup
 
@@ -21,10 +21,25 @@ Get the [official Nexar competition data](https://www.kaggle.com/competitions/ne
 ```sh
 uv run dashcam prepare --data data/nexar --output runs/folds.json
 uv run dashcam extract --data data/nexar --output runs/features.npz
-uv run dashcam benchmark --features runs/features.npz --splits runs/folds.json --output runs/baseline
+uv run dashcam benchmark --features runs/features.npz --splits runs/folds.json --output runs/baseline --holdout 4
 ```
 
-Add `--fold 0` to the benchmark command to fit only the first fold. Feature extraction runs once for all folds. The benchmark writes `metrics.json`, `predictions.csv`, and one model per fold and feature mode. Local AP at 0.5, 1.0, and 1.5 seconds measures anticipation at each lead time, and mean AP summarizes the three.
+Add `--fold 0` to develop against one fold. Keep `--holdout 4` on development commands to reserve the last fold from both training and evaluation. Feature extraction runs once for all folds. The benchmark writes `metrics.json`, `predictions.csv`, and one model per fold and feature mode. Local AP at 0.5, 1.0, and 1.5 seconds measures anticipation at each lead time, and mean AP summarizes the three.
+
+## Compare against neural models
+
+```sh
+uv sync --locked --extra neural
+uv run --locked --extra neural dashcam encode --data data/nexar --output runs/embeddings.npz --device mps
+uv run --locked --extra neural dashcam benchmark-neural --features runs/embeddings.npz --splits runs/folds.json --output runs/neural --holdout 4 --device mps
+uv run dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv --output runs/comparison.json
+```
+
+The first encode downloads the pretrained ResNet-18 weights. The encoder is frozen, so one embedding cache can serve all folds and heads. The neural benchmark fits a last-frame linear head, a mean-pooled linear head, and a forward-only GRU. `--device auto` selects MPS or CUDA if available and otherwise uses CPU. Use explicit `--device mps` on the M5 to catch unavailable GPU access immediately. In the comparison, run both benchmarks with the same `--fold` and `--holdout` selections.
+
+After freezing the model recipe on development folds, run its benchmark with `--fold 4 --mode <selected-mode>` and omit `--holdout` to train on folds 0–3 and score fold 4. Use a fresh output directory for that final run.
+
+## Replay a CPU baseline
 
 Score an offline video with a locally produced model. For a labeled dataset clip, choose the model whose validation fold contains that clip.
 

@@ -9,6 +9,8 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .data import Recording, cutoff_times
+
 FPS = 8
 WINDOW_FRAMES = 16
 IMAGE_SIZE = 96
@@ -106,3 +108,13 @@ def windows_at(path: Path, endpoints: list[float]) -> Iterator[tuple[float, list
                 frame_cache.append(next(frames))
             available = dict(frame_cache)
             yield end, [available[time] for time in grid]
+
+
+def recording_windows(recording: Recording) -> Iterator[tuple[int, float, list[np.ndarray]]]:
+    duration = video_duration(recording.video_path)
+    if recording.event is not None and recording.event > duration:
+        raise ValueError(f"{recording.video_id}: annotated event is after the video ends")
+    cutoffs = cutoff_times(recording, duration)
+    by_endpoint = dict(windows_at(recording.video_path, sorted(set(cutoffs.values()))))
+    for horizon, end in cutoffs.items():
+        yield horizon, end, by_endpoint[end]

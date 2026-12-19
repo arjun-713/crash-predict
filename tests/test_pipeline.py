@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import subprocess
 import sys
 
@@ -7,8 +8,8 @@ import av
 import numpy as np
 import pytest
 
-from dashcam_anticipation.baseline import horizon_metrics
 from dashcam_anticipation.data import HORIZONS_MS, cutoff_times, make_folds, read_recordings
+from dashcam_anticipation.evaluation import horizon_metrics
 from dashcam_anticipation.video import sample_frames, windows_at
 
 
@@ -34,7 +35,7 @@ def dataset(tmp_path):
     with (root / "train.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(("id", "target", "time_of_event", "time_of_alert"))
-        for index in range(4):
+        for index in range(6):
             video_id = f"{index:05}"
             target = index % 2
             writer.writerow((video_id, target, 4 if target else "", 3 if target else ""))
@@ -93,7 +94,7 @@ def test_cli_workflow(dataset, tmp_path):
     assert json.loads(splits.read_text())["folds"] == assignments
     with (output / "predictions.csv").open() as handle:
         predictions = list(csv.DictReader(handle))
-    assert len(predictions) == 4 * 3 * 3
+    assert len(predictions) == 6 * 3 * 3
     assert all(assignments[row["id"]] == int(row["fold"]) for row in predictions)
     assert (
         json.loads(output.joinpath("metrics.json").read_text())["mean_across_folds"]["rgb"][
@@ -104,3 +105,65 @@ def test_cli_workflow(dataset, tmp_path):
     points = json.loads(replay.read_text())["points"]
     assert points[0]["timestamp_s"] == 15 / 8
     assert all(0 <= point["score"] <= 1 for point in points)
+
+
+def test_neural_benchmark_matches_cpu_cohort(dataset, tmp_path):
+    pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    splits = tmp_path / "folds.json"
+    cpu = tmp_path / "cpu"
+    neural = tmp_path / "neural"
+    summary = tmp_path / "comparison.json"
+    device = os.environ.get("DASHCAM_TEST_DEVICE", "cpu")
+
+    def run(*args):
+        subprocess.run(
+            [sys.executable, "-m", "dashcam_anticipation.cli", *map(str, args)], check=True
+        )
+
+    def benchmark(command, features, destination):
+        run(
+            command,
+            "--features",
+            features,
+            "--splits",
+            splits,
+            "--output",
+            destination,
+            "--fold",
+            0,
+            "--holdout",
+            2,
+            *(("--device", device, "--epochs", 1) if command == "benchmark-neural" else ()),
+        )
+
+    run("prepare", "--data", dataset, "--output", splits, "--folds", 3)
+    cpu_features, embeddings = tmp_path / "cpu.npz", tmp_path / "neural.npz"
+    run("extract", "--data", dataset, "--output", cpu_features)
+    run(
+        "encode", "--data", dataset, "--output", embeddings, "--device", device, "--weights", "none"
+    )
+    benchmark("benchmark", cpu_features, cpu)
+    benchmark("benchmark-neural", embeddings, neural)
+    run(
+        "compare",
+        "--output",
+        summary,
+        "--predictions",
+        cpu / "predictions.csv",
+        neural / "predictions.csv",
+    )
+    report = json.loads(summary.read_text())
+    assert report["held_out_sources"] == 2
+    assert {row["mode"] for row in report["methods"]} == {
+        "rgb",
+        "flow",
+        "rgb_flow",
+        "resnet_last",
+        "resnet_mean",
+        "resnet_gru",
+    }
+    for directory in (cpu, neural):
+        info = json.loads((directory / "metrics.json").read_text())
+        assert set(info["folds"]) == {"0"}
+        assert info["reserved_fold"] == 2

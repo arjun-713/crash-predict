@@ -15,6 +15,9 @@ dependencies = [
     "scikit-learn>=1.5",
 ]
 
+[project.optional-dependencies]
+neural = ["torch>=2.11", "torchvision>=0.26"]
+
 [project.scripts]
 dashcam = "dashcam_anticipation.cli:main"
 

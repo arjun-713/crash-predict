@@ -1,0 +1,166 @@
+"""Shared out-of-fold evaluation for the CPU baselines and neural heads."""
+
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+from sklearn.metrics import average_precision_score
+
+from .data import HORIZONS_MS
+
+PREDICTION_FIELDS = ("fold", "mode", "id", "horizon_ms", "clip_end_s", "target", "score")
+
+
+def write_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def horizon_metrics(
+    targets: np.ndarray, horizons: np.ndarray, scores: np.ndarray
+) -> dict[str, float]:
+    metrics = {}
+    for horizon in HORIZONS_MS:
+        mask = horizons == horizon
+        if set(targets[mask]) != {0, 1}:
+            raise ValueError(f"AP at {horizon} ms requires both classes")
+        metrics[f"ap_{horizon}ms"] = float(average_precision_score(targets[mask], scores[mask]))
+    metrics["mean_ap"] = sum(metrics.values()) / len(metrics)
+    return metrics
+
+
+def benchmark_cache(args, cache_fields, get_scorer, settings=None):
+    manifest = json.loads(args.splits.read_text(encoding="utf-8"))
+    folds = manifest["folds"]
+    with np.load(args.features, allow_pickle=False) as cache:
+        ids, horizons, endpoints, targets = (
+            cache[name] for name in ("ids", "horizons", "endpoints", "targets")
+        )
+        missing = set(cache_fields) - set(cache.files)
+        if missing:
+            raise ValueError(f"Feature cache is missing: {', '.join(sorted(missing))}")
+        score_model = get_scorer(cache, targets)
+    if set(ids) != set(folds):
+        raise ValueError("Feature cache and split manifest must cover the same source IDs")
+    assignments = np.array([folds[video_id] for video_id in ids])
+    fold_numbers = range(manifest["n_folds"])
+    for chosen in (args.fold, args.holdout):
+        if chosen is not None and chosen not in fold_numbers:
+            raise ValueError(f"Fold must be in {list(fold_numbers)}")
+    if args.fold is not None and args.fold == args.holdout:
+        raise ValueError("The selected evaluation fold is reserved by --holdout")
+    evaluation_folds = [
+        fold
+        for fold in fold_numbers
+        if fold != args.holdout and (args.fold is None or fold == args.fold)
+    ]
+    args.output.mkdir(parents=True, exist_ok=True)
+    report = {}
+    with (args.output / "predictions.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(PREDICTION_FIELDS)
+        for fold in evaluation_folds:
+            validation = assignments == fold
+            train = ~validation & (assignments != args.holdout)
+            if set(targets[train]) != {0, 1} or set(targets[validation]) != {0, 1}:
+                raise ValueError(f"Fold {fold} requires both classes in training and evaluation")
+            fold_report = {}
+            for mode, scores in score_model(fold, train, validation):
+                fold_report[mode] = horizon_metrics(
+                    targets[validation], horizons[validation], scores
+                )
+                for row in zip(
+                    ids[validation],
+                    horizons[validation],
+                    endpoints[validation],
+                    targets[validation],
+                    scores,
+                    strict=True,
+                ):
+                    writer.writerow((fold, mode, *row))
+            report[str(fold)] = fold_report
+
+    modes = next(iter(report.values()))
+    mean = {
+        mode: {
+            metric: sum(fold[mode][metric] for fold in report.values()) / len(report)
+            for metric in modes[mode]
+        }
+        for mode in modes
+    }
+    write_json(
+        args.output / "metrics.json",
+        {
+            "validation_horizons_ms": HORIZONS_MS,
+            "reserved_fold": args.holdout,
+            "source_folds": folds,
+            "settings": settings or {},
+            "folds": report,
+            "mean_across_folds": mean,
+        },
+    )
+    for mode, metrics in mean.items():
+        print(f"{mode}: mean AP {metrics['mean_ap']:.4f}")
+
+
+def compare(args) -> None:
+    cohorts = {}
+    reference_split = None
+    for path in args.predictions:
+        report_path = path.with_name("metrics.json")
+        metrics = json.loads(report_path.read_text(encoding="utf-8"))
+        split = metrics["source_folds"], metrics["reserved_fold"]
+        if reference_split is None:
+            reference_split = split
+        elif split != reference_split:
+            raise ValueError(f"{report_path}: training splits differ from the first run")
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = csv.DictReader(handle)
+            if not set(PREDICTION_FIELDS).issubset(rows.fieldnames or ()):
+                raise ValueError(f"{path}: expected a benchmark predictions CSV")
+            methods = {}
+            for row in rows:
+                mode = row["mode"]
+                cohort = methods.setdefault(mode, {})
+                key = (
+                    int(row["fold"]),
+                    row["id"],
+                    int(row["horizon_ms"]),
+                    float(row["clip_end_s"]),
+                    int(row["target"]),
+                )
+                if key in cohort:
+                    raise ValueError(f"{path}: duplicate prediction in {mode}: {key}")
+                cohort[key] = float(row["score"])
+            if not methods:
+                raise ValueError(f"{path}: no predictions")
+            overlap = cohorts.keys() & methods.keys()
+            if overlap:
+                raise ValueError(f"Duplicate method names: {', '.join(sorted(overlap))}")
+            cohorts.update(methods)
+
+    keys = sorted(next(iter(cohorts.values())))
+    report = []
+    folds = np.array([key[0] for key in keys])
+    targets = np.array([key[4] for key in keys])
+    horizons = np.array([key[2] for key in keys])
+    for mode, cohort in cohorts.items():
+        if cohort.keys() != set(keys):
+            raise ValueError(f"{mode}: evaluation rows differ from the first method")
+        scores = np.array([cohort[key] for key in keys])
+        per_fold = {}
+        for fold in np.unique(folds):
+            mask = folds == fold
+            per_fold[str(fold)] = horizon_metrics(targets[mask], horizons[mask], scores[mask])
+        metric_names = next(iter(per_fold.values()))
+        averages = {
+            metric: sum(result[metric] for result in per_fold.values()) / len(per_fold)
+            for metric in metric_names
+        }
+        report.append({"mode": mode, **averages, "folds": per_fold})
+
+    report.sort(key=lambda row: (-row["mean_ap"], -row["ap_1500ms"], row["mode"]))
+    write_json(args.output, {"held_out_sources": len({key[1] for key in keys}), "methods": report})
+    for row in report:
+        print(f"{row['mode']:16} mean AP {row['mean_ap']:.4f} | AP@1.5s {row['ap_1500ms']:.4f}")

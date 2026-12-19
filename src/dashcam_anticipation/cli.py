@@ -1,8 +1,6 @@
 """Prepare source splits, cache features, benchmark models, and score offline video."""
 
 import argparse
-import csv
-import json
 import math
 import sys
 from pathlib import Path
@@ -11,14 +9,10 @@ import av
 import joblib
 import numpy as np
 
-from .baseline import MODES, describe_window, fit_model, horizon_metrics, recording_features
-from .data import HORIZONS_MS, make_folds, read_recordings
+from .baseline import MODES, describe_window, fit_model, recording_features
+from .data import make_folds, read_recordings
+from .evaluation import benchmark_cache, compare, write_json
 from .video import FPS, WINDOW_FRAMES, WINDOW_SPAN, video_duration, windows_at
-
-
-def write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def prepare(args: argparse.Namespace) -> None:
@@ -34,10 +28,10 @@ def extract(args: argparse.Namespace) -> None:
     columns = {mode: [] for mode in MODES}
     for index, recording in enumerate(recordings, start=1):
         try:
-            features = recording_features(recording)
+            features = list(recording_features(recording))
         except (ValueError, OSError, av.FFmpegError) as error:
             raise ValueError(f"Could not process {recording.video_path}: {error}") from error
-        for horizon, (end, description) in features.items():
+        for horizon, end, description in features:
             rows.append((recording.video_id, horizon, end, recording.target))
             for mode in MODES:
                 columns[mode].append(description[mode])
@@ -53,65 +47,45 @@ def extract(args: argparse.Namespace) -> None:
 
 
 def benchmark(args: argparse.Namespace) -> None:
-    manifest = json.loads(args.splits.read_text(encoding="utf-8"))
-    folds = manifest["folds"]
-    with np.load(args.features, allow_pickle=False) as cache:
-        ids, horizons, endpoints, targets = (
-            cache[name] for name in ("ids", "horizons", "endpoints", "targets")
-        )
-        features = {mode: cache[mode] for mode in MODES}
-    if set(ids) != set(folds):
-        raise ValueError("Feature cache and split manifest must cover the same source IDs")
-    assignments = np.array([folds[video_id] for video_id in ids])
-    fold_numbers = range(manifest["n_folds"])
-    if args.fold is not None:
-        if args.fold not in fold_numbers:
-            raise ValueError(f"Fold must be in {list(fold_numbers)}")
-        fold_numbers = [args.fold]
+    if args.mode is not None and args.mode not in MODES:
+        raise ValueError(f"Mode must be one of {', '.join(MODES)}")
+    modes = (args.mode,) if args.mode else MODES
 
-    args.output.mkdir(parents=True, exist_ok=True)
-    report = {}
-    prediction_path = args.output / "predictions.csv"
-    with prediction_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(("fold", "mode", "id", "horizon_ms", "clip_end_s", "target", "score"))
-        for fold in fold_numbers:
-            validation = assignments == fold
-            train = ~validation
-            fold_report = {}
-            for mode in MODES:
+    def get_scorer(cache, targets):
+        features = {mode: cache[mode] for mode in MODES}
+
+        def score(fold, train, validation):
+            for mode in modes:
                 model = fit_model(features[mode][train], targets[train])
-                scores = model.predict_proba(features[mode][validation])[:, 1]
-                fold_report[mode] = horizon_metrics(
-                    targets[validation], horizons[validation], scores
-                )
                 joblib.dump(
                     {"mode": mode, "model": model}, args.output / f"fold{fold}-{mode}.joblib"
                 )
-                for row in zip(
-                    ids[validation],
-                    horizons[validation],
-                    endpoints[validation],
-                    targets[validation],
-                    scores,
-                    strict=True,
-                ):
-                    writer.writerow((fold, mode, *row))
-            report[str(fold)] = fold_report
+                yield mode, model.predict_proba(features[mode][validation])[:, 1]
 
-    mean = {
-        mode: {
-            metric: sum(fold[mode][metric] for fold in report.values()) / len(report)
-            for metric in next(iter(report.values()))[mode]
-        }
-        for mode in MODES
-    }
-    write_json(
-        args.output / "metrics.json",
-        {"validation_horizons_ms": HORIZONS_MS, "folds": report, "mean_across_folds": mean},
-    )
-    for mode, metrics in mean.items():
-        print(f"{mode}: mean AP {metrics['mean_ap']:.4f}")
+        return score
+
+    benchmark_cache(args, MODES, get_scorer)
+
+
+def encode(args: argparse.Namespace) -> None:
+    from .neural import encode_recordings
+
+    encode_recordings(args)
+
+
+def benchmark_neural(args: argparse.Namespace) -> None:
+    from .neural import train_and_evaluate
+
+    train_and_evaluate(args)
+
+
+def benchmark_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--features", type=Path, required=True)
+    command.add_argument("--splits", type=Path, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--fold", type=int, help="Run one fold instead of all eligible folds")
+    command.add_argument("--holdout", type=int, help="Reserve a fold from training and evaluation")
+    command.add_argument("--mode", help="Evaluate only one model strategy")
 
 
 def replay(args: argparse.Namespace) -> None:
@@ -151,11 +125,29 @@ def main() -> None:
     command.set_defaults(run=extract)
 
     command = subparsers.add_parser("benchmark", help="Fit and score RGB and motion baselines")
-    command.add_argument("--features", type=Path, required=True)
-    command.add_argument("--splits", type=Path, required=True)
-    command.add_argument("--output", type=Path, required=True)
-    command.add_argument("--fold", type=int, help="Run one fold instead of all configured folds")
+    benchmark_arguments(command)
     command.set_defaults(run=benchmark)
+
+    command = subparsers.add_parser("encode", help="Cache per-frame ResNet-18 embeddings")
+    command.add_argument("--data", type=Path, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.add_argument("--weights", choices=("imagenet", "none"), default="imagenet")
+    command.add_argument("--seed", type=int, default=42)
+    command.set_defaults(run=encode)
+
+    command = subparsers.add_parser("benchmark-neural", help="Evaluate three neural heads")
+    benchmark_arguments(command)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.add_argument("--epochs", type=int, default=10)
+    command.add_argument("--batch-size", type=int, default=32)
+    command.add_argument("--seed", type=int, default=42)
+    command.set_defaults(run=benchmark_neural)
+
+    command = subparsers.add_parser("compare", help="Compare models on identical evaluation rows")
+    command.add_argument("--predictions", type=Path, nargs="+", required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.set_defaults(run=compare)
 
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
     command.add_argument("--video", type=Path, required=True)
@@ -166,6 +158,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         args.run(args)
+    except ModuleNotFoundError as error:
+        if error.name not in {"torch", "torchvision"}:
+            raise
+        parser.exit(1, "Install neural dependencies with uv sync --locked --extra neural.\n")
     except (ValueError, OSError, av.FFmpegError) as error:
         parser.exit(1, f"Error: {error}\n")
 

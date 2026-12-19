@@ -10,11 +10,12 @@ Train an ego-centric video model to rank impending collisions and near misses ab
 
 **First milestone.** Run the three feature modes on a labeled Nexar fold, produce AP at all three lead times, and replay a held-out positive and a held-out negative. Verify that no positive evaluation window includes impact footage.
 
-## 2. Learn a short temporal model
+## 2. Compare learned spatial and temporal strategies
 
-- Train a pretrained ResNet-18 RGB model on the same windows, then measure the value of adding a second flow stream. Increase the image size only after measuring its cost. Compare the small network against the CPU baseline and record training time and inference latency.
-- Add a causal GRU over per-frame features. Compare 1-, 2-, and 4-second histories, keeping window endpoints fixed. Start with binary cross-entropy. Evaluate the exponential anticipation loss as a separate experiment and keep its time scale in seconds. Use only prefixes before impact. When mining hard negatives from positive recordings, require separation from the alert annotation and keep the source in its original fold.
-- If the simpler models plateau, try a frozen video backbone with a lightweight head before fine-tuning. Compare with VideoMAE, MViT, or V-JEPA2 on the same split and report the extra compute. Published BADAS results provide reference points. Match the data and evaluation protocol before drawing comparisons. [BADAS paper](https://arxiv.org/abs/2510.14876) · [BADAS 2.0 benchmark](https://www.nexar-ai.com/badas-20)
+- Use a frozen ImageNet ResNet-18 to embed the same 16 sampled frames. Compare a linear classifier on the last frame, a linear classifier on the mean of all frames, and a forward-only GRU. The two linear heads test whether seeing more frames helps. The GRU adds ordering and model capacity. If it wins, add a capacity-matched pooled head or an order ablation before attributing the gain to temporal order.
+- Keep fold 4 reserved during model selection. Within folds 0–3, compare mean AP and AP at 1.5 seconds per fold, inspect false positives, and favor the simpler recipe when differences are small or inconsistent. Freeze the winner before evaluating fold 4.
+- After this comparison, try fine-tuning ResNet-18 and adding a flow stream. Keep endpoint and split policies fixed. Compare 1-, 2-, and 4-second histories and test exponential anticipation loss against binary cross-entropy. Mine hard negatives inside training folds and keep a buffer before the alert annotation.
+- If the smaller models plateau, compare a frozen VideoMAE, MViT, or V-JEPA2 backbone before attempting full fine-tuning. Match protocols before comparing published scores. [BADAS paper](https://arxiv.org/abs/2510.14876) · [BADAS 2.0 benchmark](https://www.nexar-ai.com/badas-20)
 
 ## 3. Evaluate alerts on complete recordings
 
