@@ -261,6 +261,11 @@ def main() -> None:
     command.add_argument("--patience", type=int, default=3)
     command.add_argument("--batch-size", type=int, default=32)
     command.add_argument("--seed", type=int, default=42)
+    command.add_argument(
+        "--tracks",
+        type=Path,
+        help="Train vehicle attention using tracks and the DINOv2 feature cache",
+    )
     command.set_defaults(run=benchmark_sequence)
 
     command = subparsers.add_parser("compare", help="Compare models on identical evaluation rows")

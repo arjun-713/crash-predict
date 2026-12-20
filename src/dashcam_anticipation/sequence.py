@@ -1,12 +1,16 @@
 """Select a training duration on inner sources, then restart and fit all outer training data."""
 
+import joblib
 import numpy as np
 import torch
 from sklearn.model_selection import train_test_split
 from torch import nn
 
+from .attention import AGENT_MODES, SCENE_WEIGHT, VehicleHead
 from .evaluation import benchmark_cache, horizon_metrics
+from .geometry import agent_features, read_tracks
 from .neural import TemporalHead, select_device
+from .probes import classifier, feature_matrix
 
 GRU_MODES = ("gru_stop", "gru_regularized")
 
@@ -35,6 +39,8 @@ def make_model(mode, dimension):
         return TemporalHead("resnet_gru", dimension)
     if mode == "gru_regularized":
         return nn.Sequential(nn.Dropout(0.30), TemporalHead("resnet_gru", dimension))
+    if mode in AGENT_MODES:
+        return VehicleHead(mode, dimension)
     raise ValueError(f"Unknown sequence model {mode}")
 
 
@@ -45,7 +51,7 @@ def predict(model, x, batch_size):
 
 
 def train_sequence(args, data, y, train, validation, fold, mode, device):
-    ids, horizons, endpoints, features = data
+    ids, horizons, endpoints, features, tracks = data
     seed = args.seed + fold
     fit, tune = inner_split(ids, y, train, seed)
     loss_fn = nn.BCEWithLogitsLoss()
@@ -138,6 +144,23 @@ def train_sequence(args, data, y, train, validation, fold, mode, device):
                     break
     outer = torch.as_tensor(features[validation], device=device, dtype=torch.float32)
     scores = predict(model, outer, args.batch_size).sigmoid().numpy()
+    if mode == "agent_attention":
+        with torch.inference_mode():
+            attention = [model.explain(z)[1:] for z in outer.split(args.batch_size)]
+        spatial, temporal = (
+            torch.cat(parts).cpu().numpy() for parts in zip(*attention, strict=True)
+        )
+        np.savez_compressed(
+            args.output / f"fold{fold}-attention.npz",
+            ids=ids[validation],
+            horizons=horizons[validation],
+            endpoints=endpoints[validation],
+            targets=y[validation],
+            scores=scores,
+            tracks=tracks[validation],
+            spatial=spatial,
+            temporal=temporal,
+        )
     checkpoint = {
         "mode": mode,
         "dimension": int(features.shape[-1]),
@@ -153,9 +176,10 @@ def train_sequence(args, data, y, train, validation, fold, mode, device):
 def benchmark_sequence(args):
     if args.holdout is None or min(args.epochs, args.patience, args.batch_size) < 1:
         raise ValueError("Reserve a fold and use positive epochs, patience and batch size")
-    modes = (args.mode,) if args.mode else GRU_MODES
-    if not set(modes) <= set(GRU_MODES):
-        raise ValueError(f"Choose one of {GRU_MODES}")
+    available = AGENT_MODES if args.tracks else GRU_MODES
+    modes = (args.mode,) if args.mode else available
+    if not set(modes) <= set(available):
+        raise ValueError(f"Choose one of {available}")
     device = select_device(args.device)
     settings = {
         "seed": args.seed,
@@ -167,10 +191,23 @@ def benchmark_sequence(args):
     }
 
     def get_scorer(cache, y):
-        data = cache["ids"], cache["horizons"], cache["endpoints"], cache["embeddings"]
+        if args.tracks:
+            tracks = read_tracks(args.tracks, cache)
+            features = agent_features(tracks)
+            scene = feature_matrix(cache)
+            settings["scene_weight"] = SCENE_WEIGHT
+        else:
+            tracks = None
+            features = cache["embeddings"]
+        data = cache["ids"], cache["horizons"], cache["endpoints"], features, tracks
         settings["weights"] = str(cache["weights"].item())
 
         def score(fold, train, validation):
+            if args.tracks:
+                # Fit the scene reference independently, using exactly the outer training videos.
+                base = classifier("dino_ensemble").fit(scene[train], y[train])
+                base_scores = base.predict_proba(scene[validation])[:, 1]
+                joblib.dump(base, args.output / f"fold{fold}-scene.joblib")
             for mode in modes:
                 scores, selected = train_sequence(
                     args, data, y, train, validation, fold, mode, device
@@ -178,7 +215,11 @@ def benchmark_sequence(args):
                 settings["selected_epochs"].setdefault(mode, {})[str(fold)] = selected
                 print(f"Fold {fold} {mode}: selected epoch {selected}", flush=True)
                 yield mode, scores
+                if args.tracks:
+                    yield f"scene_{mode}", SCENE_WEIGHT * base_scores + (1 - SCENE_WEIGHT) * scores
 
         return score
 
-    benchmark_cache(args, ("embeddings", "weights"), modes, get_scorer, settings)
+    fields = ("patch", "center", "changes", "weights") if args.tracks else ("embeddings", "weights")
+    outputs = modes + tuple("scene_" + m for m in modes) if args.tracks else modes
+    benchmark_cache(args, fields, outputs, get_scorer, settings)

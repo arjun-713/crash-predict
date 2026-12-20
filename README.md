@@ -2,7 +2,7 @@
 
 Predict whether a road-facing dashcam clip is approaching a collision or near miss using frames available before the event. The project evaluates models on recorded footage and produces a timestamped risk-score timeline for offline review.
 
-The benchmark compares three CPU baselines, three ResNet-18 heads and six DINOv2 variants. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
+The benchmark compares 22 variants across RGB and flow, ResNet-18, DINOv2, vehicle tracking and temporal attention. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
 
 ## Setup
 
@@ -77,13 +77,27 @@ uv run --locked --extra neural dashcam replay --video path/to/dashcam.mp4 \
 
 ## Compare negative sampling strategies
 
-Use the same development folds. The first command caches four extra windows per normal video. The second compares fixed sampling with mining the two highest-scoring windows from each training source. The last command refreshes the explorer with all 12 variants.
+Use the same development folds. The first command caches four extra windows per normal video. The second compares fixed sampling with mining the two highest-scoring windows from each training source. The last command refreshes the explorer with the first 12 variants.
 
 ```sh
 uv run --locked --extra neural dashcam encode-dino --negatives --data data/nexar --splits runs/folds.json --holdout 4 --output runs/negative-windows.npz --device mps --events runs/training.jsonl
 uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz --extra-negatives runs/negative-windows.npz --splits runs/folds.json --holdout 4 --output runs/mining-dev --events runs/training.jsonl
 uv run --locked --extra neural dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv runs/dino-dev/predictions.csv runs/mining-dev/predictions.csv --operating-points --output runs/comparison-v3.json --dashboard-data runs/review.json --events runs/training.jsonl
 ```
+
+## Compare early stopping, vehicle geometry and attention
+
+Start with the ResNet and DINOv2 caches above. Each sequence model selects an epoch on a source-disjoint subset of its training videos, then restarts and fits the full training fold. Tracking downloads frozen SSDLite weights on first use. It samples seven moments at 4 Hz ending at each prediction cutoff. The motion measures describe movement in the image, without measured depth or speed.
+
+```bash
+uv run --locked --extra neural dashcam benchmark-sequence --features runs/embeddings.npz --splits runs/folds.json --holdout 4 --device mps --output runs/gru-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam track --data data/nexar --splits runs/folds.json --holdout 4 --device mps --output runs/tracks.npz --events runs/training.jsonl
+uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz --tracks runs/tracks.npz --splits runs/folds.json --holdout 4 --output runs/road-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam benchmark-sequence --features runs/dino.npz --tracks runs/tracks.npz --splits runs/folds.json --holdout 4 --device mps --batch-size 64 --output runs/attention-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neural,dino-dev,mining-dev,gru-dev,road-dev,attention-dev}/predictions.csv --operating-points --dashboard-data runs/review.json --output runs/comparison-v4.json --events runs/training.jsonl
+```
+
+The comparison command uses Bash or Zsh brace expansion. Use the directories from your previous benchmark commands. The vehicle runs compare boxes against geometry and uniform averaging against learned attention. Each fold saves its sequence checkpoints and validation predictions. The attention run additionally saves the fold's scene model and per-window vehicle and time weights. See [the decision log](decision_reasons.md#12-vehicle-and-temporal-attention) for the selection criteria and limitations.
 
 ## Replay a CPU baseline
 
