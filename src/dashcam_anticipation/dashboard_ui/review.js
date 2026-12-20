@@ -23,6 +23,7 @@ async function loadReview(version) {
   for (const key of ["method", "horizon", "filter", "prev", "next"]) $(key).disabled = !review;
   if (!review) {
     video.pause();
+    clearWeights();
     preview = null;
     example = null;
     candidates = [];
@@ -57,7 +58,7 @@ function chooseMethod() {
   method = review.models.find((m) => m.mode === $("method").value);
   cutoff = defaultCut();
   $("threshold").value = cutoff;
-  recalculate(true);
+  recalculate(false);
   showTable();
 }
 $("method").onchange = chooseMethod;
@@ -88,7 +89,8 @@ function recalculate(reset) {
       result = outcome(target, score);
     counts[result]++;
     bins[target][Math.min(31, Math.floor(score * 32))]++;
-    if (filter === "all" || result === filter) candidates.push({ id, fold, end, target, score, result });
+    if (filter === "all" || result === filter)
+      candidates.push({ id, fold, end, target, score, result, index: i });
   });
   if (filter !== "all") candidates.sort((a, b) => Math.abs(b.score - cutoff) - Math.abs(a.score - cutoff));
   chartBins = bins;
@@ -120,7 +122,10 @@ function recalculate(reset) {
   $("cut-label").textContent = "Cutoff " + cutoff.toFixed(3);
   $("policy").textContent =
     (cutoff === defaultCut()
-      ? "Default targets 80% recall at 1.5 s on pooled development scores."
+      ? "Default targets 80% recall at 1.5 s on pooled development scores." +
+        (method.development_only.matched_recall["1500"].recall > 0.8
+          ? " Ties raise recall to " + pct(method.development_only.matched_recall["1500"].recall) + "."
+          : "")
       : "Custom cutoff for exploration only.") + " Saved models stay unchanged.";
   $("matrix").replaceChildren(
     ...["tp", "fn", "fp", "tn"].map((k) => {
@@ -194,6 +199,7 @@ function showExample() {
   $("clip-scores").replaceChildren();
   if (!example) {
     video.pause();
+    clearWeights();
     preview = null;
     video.removeAttribute("src");
     video.load();
@@ -223,7 +229,10 @@ function showExample() {
     }
   } else
     $("clip-scores").append(node("p", "Normal driving · The same midpoint is used at all three lead times."));
-  setPreview(id, end);
+  const samples = review.attention?.windows[example.index];
+  const inspect = samples && ["agent_attention", "scene_agent_attention"].includes(method.mode);
+  setPreview(id, end, inspect ? samples : null);
+  $("inspect").hidden = !samples || !!inspect;
 }
 function move(step) {
   manual = true;
@@ -265,10 +274,90 @@ function followSample(run, replaying) {
   $("clip-scores").replaceChildren(back);
   setPreview(sample.source, sample.endpoint_s);
 }
-function setPreview(id, end) {
-  if (preview?.id === id && preview.end === end && !video.error) return;
-  const start = Math.max(0, end - 3.5);
-  preview = { id, start, end };
+$("inspect").onclick = () => {
+  manual = true;
+  $("filter").value = "all";
+  $("method").value = "agent_attention";
+  chooseMethod();
+};
+let lastMoment = -1;
+function clearWeights() {
+  $("inspect").hidden = $("weights").hidden = $("vehicles").hidden = true;
+  lastMoment = -1;
+}
+function showWeights(samples, end) {
+  $("weights").hidden = $("vehicles").hidden = false;
+  $("weight-info").textContent = "";
+  $("vehicles").getContext("2d").clearRect(0, 0, $("vehicles").width, $("vehicles").height);
+  const max = Math.max(0.001, ...samples.map(([weight]) => weight));
+  $("moments").replaceChildren(
+    ...samples.map(([weight], i) => {
+      const time = end - (samples.length - 1 - i) / review.attention.hz;
+      const button = node("button", Math.round(weight * 100) + "%");
+      const bar = node("i");
+      bar.style.height = (27 * weight) / max + "px";
+      button.prepend(bar);
+      button.title = time.toFixed(2) + " s · " + pct(weight) + " time weight";
+      button.setAttribute("aria-label", button.title);
+      button.onclick = () => {
+        video.pause();
+        video.currentTime = time;
+      };
+      return button;
+    }),
+  );
+}
+function drawVehicles() {
+  const { samples, end } = preview;
+  const i = Math.max(
+    0,
+    Math.min(
+      samples.length - 1,
+      Math.round(samples.length - 1 + (video.currentTime - end) * review.attention.hz),
+    ),
+  );
+  if (lastMoment === i) return;
+  lastMoment = i;
+  const [, boxes] = samples[i];
+  $("weight-info").textContent = boxes.length
+    ? boxes.length + (boxes.length === 1 ? " vehicle" : " vehicles")
+    : "No vehicles detected";
+  [...$("moments").children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
+  const { c, w, h } = plotContext($("vehicles"));
+  const scale = Math.min(w / 568, h / 320);
+  c.translate((w - 568 * scale) / 2, (h - 320 * scale) / 2);
+  const top = Math.max(0, ...boxes.map((b) => b[5]));
+  for (const [x1, y1, x2, y2, id, weight] of boxes) {
+    const x = x1 * 568 * scale,
+      y = y1 * 320 * scale;
+    c.strokeStyle = weight === top ? "#66ffca" : "#fff";
+    c.lineWidth = weight === top ? 2.5 : 1.5;
+    c.strokeRect(x, y, (x2 - x1) * 568 * scale, (y2 - y1) * 320 * scale);
+    const label = "#" + id + "  " + Math.round(weight * 100) + "%";
+    const width = c.measureText(label).width + 8;
+    const left = Math.min(x, 568 * scale - width);
+    c.fillStyle = "#0a213bf0";
+    c.fillRect(left, Math.max(0, y - 17), width, 17);
+    c.fillStyle = c.strokeStyle;
+    c.fillText(label, left + 4, Math.max(0, y - 17) + 13);
+  }
+}
+new ResizeObserver(() => {
+  lastMoment = -1;
+  if (preview?.samples) drawVehicles();
+}).observe(video);
+video.addEventListener("seeked", () => {
+  if (video.paused && preview?.samples) tick();
+});
+function setPreview(id, end, samples = null) {
+  clearWeights();
+  if (samples) showWeights(samples, end);
+  if (preview?.id === id && preview.end === end && preview.samples === samples && !video.error) {
+    if (samples) drawVehicles();
+    return;
+  }
+  const start = Math.max(0, end - (samples ? (samples.length - 1) / review.attention.hz : 3.5));
+  preview = { id, start, end, samples };
   $("scrub").min = start;
   $("scrub").max = end;
   $("scrub").value = start;
@@ -290,6 +379,7 @@ function setPreview(id, end) {
       return;
     $("video-empty").hidden = true;
     $("transport").hidden = false;
+    tick();
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) video.play().catch(() => {});
   };
 }
@@ -307,6 +397,7 @@ video.onplay = video.onpause = playbackState;
 function tick() {
   if (preview && !video.seeking) {
     if (!video.paused && video.currentTime >= preview.end) video.currentTime = preview.start;
+    if (preview.samples) drawVehicles();
     $("scrub").value = video.currentTime;
     $("time").textContent = video.currentTime.toFixed(1) + " / " + preview.end.toFixed(1) + " s";
   }

@@ -208,7 +208,7 @@ DINOv2 with boxes gained 0.0027 mean AP but lost early AP and made ten more fals
 
 **Answer.** We trained a small network on each tracked vehicle's 22 box and motion features. One learned score weights the visible vehicles within each frame. A second weights the seven sampled moments using their features, counts and relative times. Padding and empty frames receive zero weight. A completely empty window leaves only the output bias. Our control uses uniform weights at both stages with the same feature encoder, dropout, optimizer and early stopping rule. We also tested a fixed blend of 80% scene ensemble and 20% vehicle score so the experiment could retain scene context. We did not search blend weights on the evaluation folds.
 
-| Model | Mean AP | AP at 1.5 s | False alarms out of 600 at 80% early recall |
+| Model | Mean AP | AP at 1.5 s | False alarms out of 600 at ≥80% early recall |
 |---|---:|---:|---:|
 | Vehicle mean | 0.6386 | 0.6117 | 390 |
 | Vehicle attention | 0.6370 | 0.6043 | 418 |
@@ -216,7 +216,7 @@ DINOv2 with boxes gained 0.0027 mean AP but lost early AP and made ten more fals
 | Scene with vehicle attention | 0.7863 | 0.7591 | 254 |
 | Original DINOv2 ensemble | 0.7858 | 0.7607 | 252 |
 
-These cutoffs use pooled development predictions to match recall at 480 of 600 events. Section 11 uses training-only calibration, which explains the different counts. The comparison covers the same 1,200 development sources across four folds. Fold 4 stayed out of these experiments.
+These cutoffs use pooled development predictions to catch at least 480 of 600 events at 1.5 seconds. The vehicle-only attention model caught 495 (82.5%). Its cutoff included a tie across 55 windows with no detected vehicles, including 16 events. All other models caught 480. This makes the standalone attention false alarm count less directly comparable. Section 11 uses training-only calibration, which explains the different counts. The comparison covers the same 1,200 development sources across four folds. Fold 4 stayed out of these experiments.
 
 ### Which model should we keep?
 

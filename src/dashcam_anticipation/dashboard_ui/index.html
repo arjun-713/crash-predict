@@ -100,6 +100,7 @@
           </div>
           <div id="screen">
             <video id="video" muted playsinline preload="metadata" aria-label="Local dashcam example"></video>
+            <canvas id="vehicles" hidden aria-hidden="true"></canvas>
             <div class="overlay"><span id="clip-id"></span><span id="clip-outcome"></span></div>
             <p id="video-empty">Load development predictions to review examples.</p>
             <div id="transport" hidden>
@@ -114,6 +115,15 @@
             <strong id="clip-description">Development footage</strong><span id="clip-index"></span>
           </div>
           <div id="clip-scores"></div>
+          <button id="inspect" hidden>Switch to vehicle attention</button>
+          <div id="weights" hidden>
+            <div class="row"><strong>Vehicle attention</strong><span id="weight-info"></span></div>
+            <div id="moments" role="group" aria-label="Jump to a sampled frame"></div>
+            <p>
+              Select a frame to pause. Bars show time weights. Boxes show track IDs and vehicle weights within
+              that frame.
+            </p>
+          </div>
         </section>
       </div>
       <section id="validation">

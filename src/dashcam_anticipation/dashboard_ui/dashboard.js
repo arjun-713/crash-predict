@@ -9,6 +9,8 @@ const stages = {
   "benchmark-neural": "Neural heads",
   "encode-dino": "DINOv2 frames",
   "benchmark-dino": "DINOv2 models",
+  track: "Vehicle tracks",
+  "benchmark-sequence": "Sequence heads",
   compare: "Compare",
 };
 const labels = {
@@ -24,6 +26,16 @@ const labels = {
   dino_ensemble: "DINOv2 · ensemble",
   dino_diverse: "DINOv2 · diverse",
   dino_hard: "DINOv2 · hard negatives",
+  gru_stop: "GRU · early stopping",
+  gru_regularized: "GRU · regularized",
+  boxes_only: "Vehicle boxes",
+  geometry_only: "Vehicle geometry",
+  dino_boxes: "DINOv2 + boxes",
+  dino_geometry: "DINOv2 + geometry",
+  agent_mean: "Vehicles · mean",
+  agent_attention: "Vehicles · attention",
+  scene_agent_mean: "Scene + vehicle mean",
+  scene_agent_attention: "Scene + vehicle attention",
 };
 const statusNames = { complete: "Completed", interrupted: "Interrupted", error: "Failed" };
 const modelName = (mode) => labels[mode] || mode;
@@ -84,7 +96,7 @@ function replayTarget() {
   if (r.at(-1).elapsed_s >= 1) return r;
   return [...runs.values()].findLast(
     (run) =>
-      run[0].stage === "benchmark-neural" &&
+      ["benchmark-neural", "benchmark-sequence"].includes(run[0].stage) &&
       run.at(-1).kind === "complete" &&
       run.some((e) => e.validation_ap),
   );

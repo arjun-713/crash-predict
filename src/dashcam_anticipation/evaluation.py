@@ -151,7 +151,7 @@ def classification_metrics(targets, horizons, scores, threshold):
     return metrics
 
 
-def write_review(path, split, keys, cohorts, report):
+def write_review(path, split, keys, cohorts, report, attention=None):
     """Publish only development rows with scores aligned by source and cutoff."""
     folds, holdout = split
     expected = {(key, h) for key, fold in folds.items() if fold != holdout for h in HORIZONS_MS}
@@ -167,10 +167,15 @@ def write_review(path, split, keys, cohorts, report):
         scores = cohorts[item["mode"]]
         models.append({**item, "scores": [scores[key] for key in keys]})
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"rows": rows, "models": models, "holdout": holdout}
+    if attention:
+        from .attention_review import attention_review
+
+        payload["attention"] = attention_review(attention, keys, cohorts.get("agent_attention", {}))
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(
-            {"rows": rows, "models": models, "holdout": holdout},
+            payload,
             separators=(",", ":"),
             allow_nan=False,
         ),
@@ -248,10 +253,13 @@ def compare(args) -> None:
         report.append(result)
 
     report.sort(key=lambda row: (-row["mean_ap"], -row["ap_1500ms"], row["mode"]))
+    attention = getattr(args, "attention", None)
+    if attention and not getattr(args, "dashboard_data", None):
+        raise ValueError("--attention requires --dashboard-data")
     if getattr(args, "dashboard_data", None):
         if not args.operating_points:
             raise ValueError("Use --operating-points when exporting dashboard data")
-        write_review(args.dashboard_data, reference_split, keys, cohorts, report)
+        write_review(args.dashboard_data, reference_split, keys, cohorts, report, attention)
     write_json(args.output, {"held_out_sources": len({key[1] for key in keys}), "methods": report})
     args.events.emit(
         "summary",

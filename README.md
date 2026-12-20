@@ -66,7 +66,7 @@ uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz -
 uv run --locked --extra neural dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv runs/dino-dev/predictions.csv --operating-points --output runs/comparison-v2.json --dashboard-data runs/review.json --events runs/training.jsonl
 ```
 
-The comparison includes a fixed 0.5 cutoff and a diagnostic cutoff chosen on pooled development scores at 80% early recall. For thresholds fitted separately inside each training split, read `runs/dino-dev/inner-calibration.json`. Fold 4 was used for the first ResNet test. Keep it excluded and use fresh labeled footage for an independent evaluation of the new model.
+The comparison includes a fixed 0.5 cutoff and a diagnostic cutoff chosen on pooled development scores targeting at least 80% early recall. Ties at the cutoff can raise actual recall. For thresholds fitted separately inside each training split, read `runs/dino-dev/inner-calibration.json`. Fold 4 was used for the first ResNet test. Keep it excluded and use fresh labeled footage for an independent evaluation of the new model.
 
 Replay a new recording using the model fitted on all development videos. For an out-of-fold example, replace the model with the matching `fold<N>-dino_ensemble.joblib`. The replay returns a score every 250 ms after 1.5 seconds of history, along with the research threshold.
 
@@ -94,10 +94,12 @@ uv run --locked --extra neural dashcam benchmark-sequence --features runs/embedd
 uv run --locked --extra neural dashcam track --data data/nexar --splits runs/folds.json --holdout 4 --device mps --output runs/tracks.npz --events runs/training.jsonl
 uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz --tracks runs/tracks.npz --splits runs/folds.json --holdout 4 --output runs/road-dev --events runs/training.jsonl
 uv run --locked --extra neural dashcam benchmark-sequence --features runs/dino.npz --tracks runs/tracks.npz --splits runs/folds.json --holdout 4 --device mps --batch-size 64 --output runs/attention-dev --events runs/training.jsonl
-uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neural,dino-dev,mining-dev,gru-dev,road-dev,attention-dev}/predictions.csv --operating-points --dashboard-data runs/review.json --output runs/comparison-v4.json --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neural,dino-dev,mining-dev,gru-dev,road-dev,attention-dev}/predictions.csv --operating-points --dashboard-data runs/review.json --attention runs/attention-dev --output runs/comparison-v4.json --events runs/training.jsonl
 ```
 
 The comparison command uses Bash or Zsh brace expansion. Use the directories from your previous benchmark commands. The vehicle runs compare boxes against geometry and uniform averaging against learned attention. Each fold saves its sequence checkpoints and validation predictions. The attention run additionally saves the fold's scene model and per-window vehicle and time weights. See [the decision log](decision_reasons.md#12-vehicle-and-temporal-attention) for the selection criteria and limitations.
+
+In **Clip review**, choose **Switch to vehicle attention** to keep the same source and see its vehicle-only prediction. Click one of the seven bars to pause at a sample. The percentages on the bars give the time weights. The boxes show track IDs and vehicle weights within the selected sample. IDs reset at each cutoff. Playback shows the nearest sample at 4 Hz. For **Scene + vehicle attention**, the display covers just the vehicle branch. These weights describe pooling over the entire pre-cutoff window. They are neither risk probabilities nor causal explanations. Omit `--attention` for a smaller export without overlays.
 
 ## Replay a CPU baseline
 

@@ -765,3 +765,45 @@ footer {
     transition: none !important;
   }
 }
+#vehicles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#inspect,
+#weights {
+  margin-top: 12px;
+  font-size: 0.82rem;
+}
+#inspect {
+  color: var(--blue);
+}
+#weight-info,
+#weights p {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+#moments {
+  margin: 6px 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+#moments button {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 4px 2px;
+  height: 56px;
+  font-size: 0.74rem;
+}
+#moments i {
+  background: var(--teal);
+  margin: 0 3px 3px;
+  border-radius: 2px;
+}
+#moments [aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--sky);
+}

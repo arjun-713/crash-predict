@@ -65,3 +65,42 @@ def test_video_ranges_require_review_membership(tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_attention_export_joins_by_prediction_and_validates_masks(tmp_path):
+    import numpy as np
+
+    from dashcam_anticipation.attention_review import attention_review
+    from dashcam_anticipation.tracking import MAX_OBJECTS, STEPS
+
+    keys = [(0, "a", 500, 11, 0), (0, "b", 1500, 12, 1)]
+    scores = dict(zip(keys, [0.2, 0.6], strict=True))
+    spatial = np.zeros((2, STEPS, MAX_OBJECTS))
+    spatial[0, 0, 0] = 1
+    boxes = np.zeros((*spatial.shape, 7))
+    boxes[0, 0, 0] = [0.1, 0.2, 0.6, 0.7, 0.8, 3, 5]
+    path = tmp_path / "fold0-attention.npz"
+
+    def save():
+        np.savez(
+            path,
+            ids=["b", "a"],
+            horizons=[1500, 500],
+            endpoints=[12, 11],
+            targets=[1, 0],
+            spatial=spatial,
+            temporal=spatial.sum(-1),
+            scores=[0.6, 0.2],
+            tracks=boxes,
+        )
+
+    save()
+    a, b = attention_review(tmp_path, keys, scores)["windows"]
+    assert a[0] == [0, []]
+    assert b[0] == [1, [[0.1, 0.2, 0.6, 0.7, 5, 1]]]
+    with pytest.raises(ValueError, match="differ"):
+        attention_review(tmp_path, keys, dict.fromkeys(keys, 0.9))
+    spatial[1, 1, 1] = 1
+    save()
+    with pytest.raises(ValueError, match="padding"):
+        attention_review(tmp_path, keys, scores)

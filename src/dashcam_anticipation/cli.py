@@ -279,6 +279,11 @@ def main() -> None:
     command.add_argument(
         "--dashboard-data", type=Path, help="Export the development review dataset"
     )
+    command.add_argument(
+        "--attention",
+        type=Path,
+        help="Include saved vehicle weights from this run in dashboard data",
+    )
     command.set_defaults(run=compare)
 
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
