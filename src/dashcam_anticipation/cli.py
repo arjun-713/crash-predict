@@ -123,6 +123,12 @@ def benchmark_dino(args: argparse.Namespace) -> None:
     run(args)
 
 
+def track(args: argparse.Namespace) -> None:
+    from .tracking import extract_tracks
+
+    extract_tracks(args)
+
+
 def benchmark_sequence(args: argparse.Namespace) -> None:
     from .sequence import benchmark_sequence as run
 
@@ -219,6 +225,16 @@ def main() -> None:
     )
     command.set_defaults(run=encode_dino)
 
+    command = subparsers.add_parser(
+        "track", help="Detect and associate vehicles in development windows"
+    )
+    command.add_argument("--data", type=Path, required=True)
+    command.add_argument("--splits", type=Path, required=True)
+    command.add_argument("--holdout", type=int, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.set_defaults(run=track)
+
     command = subparsers.add_parser("benchmark-dino", help="Compare DINOv2 classifiers")
     benchmark_arguments(command)
     command.add_argument("--refit", help="Also fit the named model on all development videos")
@@ -282,6 +298,7 @@ def main() -> None:
         "benchmark-neural",
         "benchmark-sequence",
         "encode-dino",
+        "track",
         "benchmark-dino",
         "compare",
     ):

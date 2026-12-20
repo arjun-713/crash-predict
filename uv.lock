@@ -159,6 +159,8 @@ dependencies = [
     { name = "scikit-image" },
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scikit-learn", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
 [package.optional-dependencies]
@@ -181,6 +183,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "scikit-image", specifier = ">=0.25" },
     { name = "scikit-learn", specifier = ">=1.5" },
+    { name = "scipy", specifier = ">=1.11" },
     { name = "timm", marker = "extra == 'neural'", specifier = ">=1.0.15,<2" },
     { name = "torch", marker = "extra == 'neural'", specifier = ">=2.11" },
     { name = "torchvision", marker = "extra == 'neural'", specifier = ">=0.26" },

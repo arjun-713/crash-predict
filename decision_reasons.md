@@ -175,3 +175,11 @@ The dashboard records sampled batch loss, source IDs, cutoff times and epoch-lev
 ### Did the GRU benefit?
 
 **Answer.** The original fixed ten-epoch GRU reached 0.6502 mean AP. The early-stopped GRU chose epochs 1, 1, 3 and 1 and reached **0.6899** mean AP and **0.6800** AP at 1.5 seconds. Adding 30% input dropout and increasing AdamW weight decay from 0.0001 to 0.01 selected epochs 2, 3, 1 and 1 and reached 0.6668 mean AP. We prefer the first stopping recipe for the GRU. The new training loop also shuffles batches differently, and the regularization run changes two settings together, so the scores cannot isolate every effect. [Training code](src/dashcam_anticipation/sequence.py) · [GRU results](runs/gru-dev/metrics.json)
+
+## 10. Vehicle detection and tracking
+
+### Why use a separate detector?
+
+**Answer.** A changing image patch might be a moving car, a shadow or the camera turning. We added a frozen COCO SSDLite320 MobileNetV3 detector to identify cars, motorcycles, buses and trucks explicitly. It uses the existing torchvision dependency and runs on MPS. We retained up to 16 detections per frame above a 0.30 score cutoff, with overlap suppression at 0.45 IoU. These are starting settings. No vehicle boxes were manually labeled for training or verification.
+
+We sample seven frames over 1.5 seconds at 4 Hz. The tracker matches each frame's boxes to active tracks using a one-to-one Hungarian assignment based on overlap, predicted center movement and size change. It tolerates one missed frame. Each window starts with an empty tracker, so a later window cannot change earlier IDs. The 3,600 windows matched the DINOv2 source IDs, cutoffs, labels and horizons exactly. Of these, 3,052 contained a detection and 2,354 had at least one track observed three or more times. The count includes repeated midpoint windows for normal clips. This is coverage, not an estimate of detection accuracy. [Implementation](src/dashcam_anticipation/tracking.py)
