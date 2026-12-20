@@ -10,6 +10,7 @@ import pytest
 
 from dashcam_anticipation.data import HORIZONS_MS, cutoff_times, make_folds, read_recordings
 from dashcam_anticipation.evaluation import horizon_metrics
+from dashcam_anticipation.telemetry import read_events
 from dashcam_anticipation.video import sample_frames, windows_at
 
 
@@ -54,6 +55,14 @@ def test_causal_cutoff_uses_only_past_frames(dataset):
     )
     before, at_event = sample_frames(recording.video_path, [3.99, 4.0])
     assert before.mean() < 200 < at_event.mean()
+    np.testing.assert_array_equal(
+        [before, at_event], list(sample_frames(recording.video_path, [3.99, 4.0], seek=False))
+    )
+
+    first = next(sample_frames(recording.video_path, [0.0]))
+    _, short = next(windows_at(recording.video_path, [0.25]))
+    assert len(short) == 16
+    assert all(frame is first or np.array_equal(frame, first) for frame in short[:14])
 
 
 def test_ap_is_computed_per_horizon():
@@ -114,11 +123,20 @@ def test_neural_benchmark_matches_cpu_cohort(dataset, tmp_path):
     cpu = tmp_path / "cpu"
     neural = tmp_path / "neural"
     summary = tmp_path / "comparison.json"
+    event_log = tmp_path / "training.jsonl"
     device = os.environ.get("DASHCAM_TEST_DEVICE", "cpu")
 
     def run(*args):
         subprocess.run(
-            [sys.executable, "-m", "dashcam_anticipation.cli", *map(str, args)], check=True
+            [
+                sys.executable,
+                "-m",
+                "dashcam_anticipation.cli",
+                *map(str, args),
+                "--events",
+                str(event_log),
+            ],
+            check=True,
         )
 
     def benchmark(command, features, destination):
@@ -167,3 +185,10 @@ def test_neural_benchmark_matches_cpu_cohort(dataset, tmp_path):
         info = json.loads((directory / "metrics.json").read_text())
         assert set(info["folds"]) == {"0"}
         assert info["reserved_fold"] == 2
+
+    events = read_events(event_log)
+    assert len({event["run_id"] for event in events}) == 6
+    assert sum(event["kind"] == "complete" for event in events) == 6
+    assert sum(event["kind"] == "epoch" and np.isfinite(event["loss"]) for event in events) == 3
+    assert sum(event["kind"] == "metrics" for event in events) == 6
+    assert len(events[-2]["results"]) == 6

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashcam training monitor</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div>
+        <h1>Dashcam training monitor</h1>
+        <p>Collision anticipation · Nexar benchmark</p>
+      </div>
+      <p id="connection" class="connection" role="status">Connecting</p>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="pipeline" aria-labelledby="pipeline-heading">
+      <div class="section-top">
+        <h2 id="pipeline-heading">Pipeline</h2>
+        <label class="field">Run <select id="run" disabled><option value="">Follow latest</option></select></label>
+      </div>
+      <div id="stages" class="stage-list" aria-label="Pipeline stages"></div>
+      <div class="current" aria-live="polite">
+        <div class="current-heading">
+          <span id="state" class="state">Waiting</span>
+          <h3 id="activity-title">Waiting for a run</h3>
+          <span id="elapsed" class="elapsed"></span>
+        </div>
+        <p id="activity-detail">Start a benchmark command with <code>--events runs/training.jsonl</code>.</p>
+        <progress id="progress" max="1" hidden aria-label="Current task progress"></progress>
+      </div>
+    </section>
+
+    <div class="analysis-grid">
+      <section class="panel" aria-labelledby="loss-heading">
+        <div class="section-top">
+          <div><h2 id="loss-heading">Training loss</h2><p>Binary cross-entropy per epoch</p></div>
+          <label class="field" id="model-field" hidden>Model <select id="model"></select></label>
+        </div>
+        <div class="chart-body">
+          <div class="empty" id="loss-empty">Epoch loss appears when a neural model trains.</div>
+          <canvas id="loss-chart" role="img" aria-label="Training loss by epoch" hidden></canvas>
+        </div>
+        <details id="loss-details" hidden>
+          <summary>Epoch values</summary>
+          <ol id="loss-values"></ol>
+        </details>
+      </section>
+
+      <section class="panel results" aria-labelledby="results-heading">
+        <div class="section-top">
+          <div><h2 id="results-heading">Validation scores</h2><p>Average precision by seconds before impact</p></div>
+          <label class="field" id="fold-field" hidden>View <select id="fold"></select></label>
+        </div>
+        <div class="empty" id="results-empty">Scores appear as models finish validation.</div>
+        <div class="table-scroll" id="results-wrap" hidden>
+          <table>
+            <thead><tr><th scope="col">Model</th><th scope="col">0.5 s</th><th scope="col">1.0 s</th><th scope="col">1.5 s</th><th scope="col">Mean AP</th></tr></thead>
+            <tbody id="results-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel log-panel" aria-labelledby="log-heading">
+      <div class="section-top"><h2 id="log-heading">Activity</h2><span id="event-count"></span></div>
+      <p id="log-empty" class="empty">Video counts, model settings, milestones, and errors will appear here.</p>
+      <ol id="event-log" class="event-log"></ol>
+    </section>
+  </main>
+</body>
+</html>

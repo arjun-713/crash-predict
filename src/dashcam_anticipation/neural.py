@@ -31,6 +31,9 @@ def encode_recordings(args: argparse.Namespace) -> None:
     recordings = read_recordings(args.data)
     device = select_device(args.device)
     print(f"Encoding with ResNet-18 on {device}", flush=True)
+    args.events.emit(
+        "activity", "Loading ResNet-18 weights", device=str(device), weights=args.weights
+    )
     torch.manual_seed(args.seed)
     weights = ResNet18_Weights.DEFAULT if args.weights == "imagenet" else None
     encoder = resnet18(weights=weights)
@@ -42,6 +45,14 @@ def encode_recordings(args: argparse.Namespace) -> None:
 
     rows = []
     embeddings = []
+    args.events.emit(
+        "progress",
+        "Encoding video frames",
+        current=0,
+        total=len(recordings),
+        unit="videos",
+        device=str(device),
+    )
     with torch.inference_mode():
         for index, recording in enumerate(recordings, start=1):
             by_endpoint = {}
@@ -55,9 +66,19 @@ def encode_recordings(args: argparse.Namespace) -> None:
                     embeddings.append(by_endpoint[end])
             except ValueError as error:
                 raise ValueError(f"Could not process {recording.video_path}: {error}") from error
+            if index == 1 or index % 10 == 0 or index == len(recordings):
+                args.events.emit(
+                    "progress",
+                    "Encoding video frames",
+                    current=index,
+                    total=len(recordings),
+                    unit="videos",
+                    source=recording.video_id,
+                )
             if index % 50 == 0 or index == len(recordings):
                 print(f"Encoded {index}/{len(recordings)} videos", flush=True)
 
+    args.events.emit("activity", "Writing the embedding cache")
     ids, horizons, endpoints, targets = zip(*rows, strict=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("wb") as handle:
@@ -117,6 +138,19 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
             train_set = TensorDataset(embeddings[train], labels[train])
             evaluation_data = embeddings[validation]
             for mode in modes:
+                args.events.emit(
+                    "model",
+                    "Training neural head",
+                    model=mode,
+                    fold=fold,
+                    device=str(device),
+                    epochs=args.epochs,
+                    batch_size=args.batch_size,
+                    train_windows=len(train_set),
+                    val_windows=len(evaluation_data),
+                    weights=settings["weights"],
+                    seed=args.seed + fold,
+                )
                 torch.manual_seed(args.seed + fold)
                 batches = DataLoader(
                     train_set,
@@ -128,13 +162,43 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
                 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
                 loss_fn = nn.BCEWithLogitsLoss()
                 model.train()
-                for _ in range(args.epochs):
-                    for features, target in batches:
+                for epoch in range(1, args.epochs + 1):
+                    epoch_loss = torch.zeros((), device=device) if args.events.enabled else None
+                    for step, (features, target) in enumerate(batches, start=1):
                         optimizer.zero_grad()
                         loss = loss_fn(model(features.to(device)), target.to(device))
                         loss.backward()
                         optimizer.step()
-
+                        if epoch_loss is not None:
+                            epoch_loss += loss.detach() * len(target)
+                            if step == 1 or step % 10 == 0 or step == len(batches):
+                                args.events.emit(
+                                    "batch",
+                                    "Training neural head",
+                                    model=mode,
+                                    fold=fold,
+                                    epoch=epoch,
+                                    epochs=args.epochs,
+                                    current=step,
+                                    total=len(batches),
+                                    unit="batches",
+                                )
+                    if epoch_loss is not None:
+                        mean_loss = epoch_loss.item() / len(train_set)
+                        if not np.isfinite(mean_loss):
+                            raise ValueError(f"{mode}: non-finite training loss on fold {fold}")
+                        args.events.emit(
+                            "epoch",
+                            "Epoch completed",
+                            model=mode,
+                            fold=fold,
+                            epoch=epoch,
+                            epochs=args.epochs,
+                            loss=mean_loss,
+                        )
+                args.events.emit(
+                    "activity", "Scoring the validation windows", model=mode, fold=fold
+                )
                 model.eval()
                 with torch.inference_mode():
                     scores = torch.cat(
@@ -158,4 +222,4 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
 
         return score
 
-    benchmark_cache(args, ("embeddings", "weights", "encoder_seed"), get_scorer, settings)
+    benchmark_cache(args, ("embeddings", "weights", "encoder_seed"), modes, get_scorer, settings)

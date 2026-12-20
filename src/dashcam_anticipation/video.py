@@ -3,7 +3,8 @@
 import itertools
 from collections import deque
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing
+from math import floor
 from pathlib import Path
 
 import av
@@ -27,37 +28,65 @@ def video_duration(path: Path) -> float:
     raise ValueError(f"{path}: missing duration metadata")
 
 
-def letterbox(frame: av.VideoFrame) -> np.ndarray:
+def letterbox(frame: av.VideoFrame, size: tuple[int, int] = (IMAGE_SIZE, IMAGE_SIZE)) -> np.ndarray:
+    out_height, out_width = size
     height, width = frame.height, frame.width
-    scale = IMAGE_SIZE / max(height, width)
+    scale = min(out_height / height, out_width / width)
     resized = frame.reformat(
         width=max(1, round(width * scale)),
         height=max(1, round(height * scale)),
         format="rgb24",
     ).to_ndarray()
-    canvas = np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8)
-    top = (IMAGE_SIZE - resized.shape[0]) // 2
-    left = (IMAGE_SIZE - resized.shape[1]) // 2
+    canvas = np.zeros((out_height, out_width, 3), dtype=np.uint8)
+    top = (out_height - resized.shape[0]) // 2
+    left = (out_width - resized.shape[1]) // 2
     canvas[top : top + resized.shape[0], left : left + resized.shape[1]] = resized
     return canvas
 
 
-def sample_frames(path: Path, timestamps: list[float]) -> Iterator[np.ndarray]:
+def sample_frames(
+    path: Path,
+    timestamps: list[float],
+    *,
+    seek: bool = True,
+    size: tuple[int, int] = (IMAGE_SIZE, IMAGE_SIZE),
+) -> Iterator[np.ndarray]:
     """Yield the last decoded frame at or before each requested elapsed time."""
     if not timestamps:
         return
     if timestamps[0] < 0 or any(a >= b for a, b in itertools.pairwise(timestamps)):
         raise ValueError("Sample times must be nonnegative and strictly increasing")
-    with av.open(str(path)) as container:
+    with ExitStack() as stack:
+        container = stack.enter_context(av.open(str(path)))
         stream = container.streams.video[0]
         origin = (
             float(stream.start_time * stream.time_base) if stream.start_time is not None else None
         )
+        decoded = container.decode(stream)
+        if seek and origin is not None and timestamps[0] >= 2.0:
+            try:
+                offset = floor((origin + timestamps[0]) / float(stream.time_base))
+                container.seek(offset, stream=stream, backward=True)
+                decoded = container.decode(stream)
+                first = next(decoded, None)
+            except av.FFmpegError:
+                first = None
+            if (
+                first is not None
+                and first.time is not None
+                and first.time - origin <= timestamps[0]
+            ):
+                decoded = itertools.chain((first,), decoded)
+            else:
+                # Some streams seek past the requested time. Decode from the start on fallback.
+                container = stack.enter_context(av.open(str(path)))
+                stream = container.streams.video[0]
+                decoded = container.decode(stream)
         index = 0
         previous_time = None
         previous_frame = None
         previous_image = None
-        for frame in container.decode(stream):
+        for frame in decoded:
             if frame.time is None:
                 raise ValueError(f"{path}: encountered a frame without a presentation timestamp")
             if origin is None:
@@ -69,7 +98,7 @@ def sample_frames(path: Path, timestamps: list[float]) -> Iterator[np.ndarray]:
                 if previous_frame is None:
                     raise ValueError(f"{path}: first frame starts after the first requested sample")
                 if previous_image is None:
-                    previous_image = letterbox(previous_frame)
+                    previous_image = letterbox(previous_frame, size)
                 yield previous_image
                 index += 1
             if index == len(timestamps):
@@ -82,7 +111,7 @@ def sample_frames(path: Path, timestamps: list[float]) -> Iterator[np.ndarray]:
             interval = 1 / rate if rate > 0 else 0
             while index < len(timestamps) and timestamps[index] <= previous_time + interval:
                 if previous_image is None:
-                    previous_image = letterbox(previous_frame)
+                    previous_image = letterbox(previous_frame, size)
                 yield previous_image
                 index += 1
         if index != len(timestamps):
@@ -92,8 +121,11 @@ def sample_frames(path: Path, timestamps: list[float]) -> Iterator[np.ndarray]:
 def windows_at(path: Path, endpoints: list[float]) -> Iterator[tuple[float, list[np.ndarray]]]:
     if not endpoints:
         return
+    if endpoints[0] < 0:
+        raise ValueError(f"{path}: a requested cutoff precedes the start of the recording")
+    # Pad unavailable history with the frame at time zero, which precedes every cutoff.
     grids = [
-        [round(end - offset / FPS, 9) for offset in reversed(range(WINDOW_FRAMES))]
+        [max(0.0, round(end - offset / FPS, 9)) for offset in reversed(range(WINDOW_FRAMES))]
         for end in endpoints
     ]
     timestamps = sorted({time for grid in grids for time in grid})

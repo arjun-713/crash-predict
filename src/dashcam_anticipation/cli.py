@@ -10,8 +10,10 @@ import joblib
 import numpy as np
 
 from .baseline import MODES, describe_window, fit_model, recording_features
+from .dashboard import serve
 from .data import make_folds, read_recordings
 from .evaluation import benchmark_cache, compare, write_json
+from .telemetry import RunEvents
 from .video import FPS, WINDOW_FRAMES, WINDOW_SPAN, video_duration, windows_at
 
 
@@ -19,6 +21,15 @@ def prepare(args: argparse.Namespace) -> None:
     recordings = read_recordings(args.data)
     folds = make_folds(recordings, args.folds, args.seed)
     write_json(args.output, {"seed": args.seed, "n_folds": args.folds, "folds": folds})
+    args.events.emit(
+        "progress",
+        "Source splits saved",
+        current=len(folds),
+        total=len(folds),
+        unit="videos",
+        positive=sum(recording.target for recording in recordings),
+        folds=args.folds,
+    )
     print(f"Wrote {len(folds)} source assignments to {args.output}")
 
 
@@ -26,6 +37,14 @@ def extract(args: argparse.Namespace) -> None:
     recordings = read_recordings(args.data)
     rows = []
     columns = {mode: [] for mode in MODES}
+    args.events.emit(
+        "progress",
+        "Extracting RGB and optical flow",
+        current=0,
+        total=len(recordings),
+        unit="videos",
+        device="cpu",
+    )
     for index, recording in enumerate(recordings, start=1):
         try:
             features = list(recording_features(recording))
@@ -35,8 +54,18 @@ def extract(args: argparse.Namespace) -> None:
             rows.append((recording.video_id, horizon, end, recording.target))
             for mode in MODES:
                 columns[mode].append(description[mode])
+        if index == 1 or index % 10 == 0 or index == len(recordings):
+            args.events.emit(
+                "progress",
+                "Extracting RGB and optical flow",
+                current=index,
+                total=len(recordings),
+                unit="videos",
+                source=recording.video_id,
+            )
         if index % 50 == 0 or index == len(recordings):
             print(f"Extracted features from {index}/{len(recordings)} videos", flush=True)
+    args.events.emit("activity", "Writing the CPU feature cache")
     ids, horizons, endpoints, targets = zip(*rows, strict=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("wb") as handle:
@@ -56,6 +85,15 @@ def benchmark(args: argparse.Namespace) -> None:
 
         def score(fold, train, validation):
             for mode in modes:
+                args.events.emit(
+                    "model",
+                    "Fitting logistic regression",
+                    model=mode,
+                    fold=fold,
+                    train_windows=int(train.sum()),
+                    val_windows=int(validation.sum()),
+                    device="cpu",
+                )
                 model = fit_model(features[mode][train], targets[train])
                 joblib.dump(
                     {"mode": mode, "model": model}, args.output / f"fold{fold}-{mode}.joblib"
@@ -64,13 +102,25 @@ def benchmark(args: argparse.Namespace) -> None:
 
         return score
 
-    benchmark_cache(args, MODES, get_scorer)
+    benchmark_cache(args, MODES, modes, get_scorer)
 
 
 def encode(args: argparse.Namespace) -> None:
     from .neural import encode_recordings
 
     encode_recordings(args)
+
+
+def encode_dino(args: argparse.Namespace) -> None:
+    from .dino import encode_dino as run
+
+    run(args)
+
+
+def benchmark_dino(args: argparse.Namespace) -> None:
+    from .probes import benchmark_dino as run
+
+    run(args)
 
 
 def benchmark_neural(args: argparse.Namespace) -> None:
@@ -91,6 +141,21 @@ def benchmark_arguments(command: argparse.ArgumentParser) -> None:
 def replay(args: argparse.Namespace) -> None:
     bundle = joblib.load(args.model)
     mode, model = bundle["mode"], bundle["model"]
+    if mode.startswith("dino_"):
+        from .dino import replay_dino
+
+        points = replay_dino(args, bundle)
+        write_json(
+            args.output,
+            {
+                "video": args.video.name,
+                "mode": mode,
+                "threshold": bundle["threshold"],
+                "points": points,
+            },
+        )
+        print(f"Wrote {len(points)} offline scores to {args.output}")
+        return
     duration = video_duration(args.video)
     last_tick = math.floor(duration * FPS)
     # Exclude the stream's exclusive end and allow only samples with a full history.
@@ -136,6 +201,20 @@ def main() -> None:
     command.add_argument("--seed", type=int, default=42)
     command.set_defaults(run=encode)
 
+    command = subparsers.add_parser("encode-dino", help="Cache development DINOv2 features")
+    command.add_argument("--data", type=Path, required=True)
+    command.add_argument("--splits", type=Path, required=True)
+    command.add_argument("--holdout", type=int, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
+    command.set_defaults(run=encode_dino)
+
+    command = subparsers.add_parser("benchmark-dino", help="Compare DINOv2 classifiers")
+    benchmark_arguments(command)
+    command.add_argument("--refit", help="Also fit the named model on all development videos")
+    command.set_defaults(run=benchmark_dino)
+
     command = subparsers.add_parser("benchmark-neural", help="Evaluate three neural heads")
     benchmark_arguments(command)
     command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
@@ -147,23 +226,63 @@ def main() -> None:
     command = subparsers.add_parser("compare", help="Compare models on identical evaluation rows")
     command.add_argument("--predictions", type=Path, nargs="+", required=True)
     command.add_argument("--output", type=Path, required=True)
+    command.add_argument(
+        "--operating-points",
+        action="store_true",
+        help="Report development metrics at a fixed 0.5 and at matched 80%% early recall",
+    )
     command.set_defaults(run=compare)
 
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
     command.add_argument("--video", type=Path, required=True)
     command.add_argument("--model", type=Path, required=True, help="Locally produced model")
     command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
     command.set_defaults(run=replay)
 
+    command = subparsers.add_parser("dashboard", help="Serve the local training dashboard")
+    command.add_argument("--events", type=Path, default=Path("runs/training.jsonl"))
+    command.add_argument("--port", type=int, default=8765)
+    command.set_defaults(run=serve)
+
+    for name in (
+        "prepare",
+        "extract",
+        "encode",
+        "benchmark",
+        "benchmark-neural",
+        "encode-dino",
+        "benchmark-dino",
+        "compare",
+    ):
+        subparsers.choices[name].add_argument(
+            "--events", type=Path, help="Append dashboard telemetry"
+        )
+
     args = parser.parse_args()
-    try:
+    if args.command == "dashboard":
         args.run(args)
+        return
+    args.events = RunEvents(getattr(args, "events", None), args.command)
+    try:
+        args.events.emit("start", "Command started", output=str(args.output))
+        args.run(args)
+        args.events.emit("complete", "Command completed")
+    except KeyboardInterrupt:
+        args.events.emit("interrupted", "Command interrupted")
+        parser.exit(130, "Interrupted\n")
     except ModuleNotFoundError as error:
-        if error.name not in {"torch", "torchvision"}:
+        if error.name not in {"torch", "torchvision", "timm"}:
             raise
+        args.events.emit("error", "Neural dependencies are missing")
         parser.exit(1, "Install neural dependencies with uv sync --locked --extra neural.\n")
     except (ValueError, OSError, av.FFmpegError) as error:
+        args.events.emit("error", str(error))
         parser.exit(1, f"Error: {error}\n")
+    except Exception as error:
+        args.events.emit("error", str(error))
+        raise
 
 
 if __name__ == "__main__":

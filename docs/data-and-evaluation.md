@@ -10,7 +10,7 @@ The starter consumes the Kaggle CSV and MP4 layout. It requires `id,target,time_
 
 - Sort source IDs and stratify five folds by binary target with seed 42. All windows from one video share its fold. The Kaggle training CSV lacks the condition fields used for slice analysis. If another release is joined, inspect sparse combinations before changing the split. Related recordings with different IDs can still leak across folds, so group by drive or deduplicate when provenance allows it.
 - The CPU model uses pooled RGB from the final sampled frame and pooled dense flow between the last four sampled frames. The window loader also returns the earlier samples for temporal models.
-- End every positive benchmark window 500, 1000, or 1500 ms before its annotated event. Decode frames by presentation timestamp and choose the latest frame at or before each sample time. Positive windows may precede the subjective alert annotation. Their benchmark label still describes the future event at the chosen horizon.
+- End every positive benchmark window 500, 1000, or 1500 ms before its annotated event. Decode frames by presentation timestamp and choose the latest frame at or before each sample time. When a cutoff leaves less than 16 frames of history, repeat the frame at time zero for the missing samples. Positive windows may precede the subjective alert annotation. Their benchmark label still describes the future event at the chosen horizon.
 - Use a source midpoint window for each normal video and reuse its score at all three horizons. The loader and sampler fail on a missing file or an unusable requested window. Investigate these errors before choosing an exclusion policy.
 - Compute AP separately for each synthetic horizon cohort and average the three. Each local positive contributes at every horizon, whereas the challenge provides a single pre-cut clip per test ID. Use local scores for model comparisons and label leaderboard results separately. [Official metric](https://www.kaggle.com/competitions/nexar-collision-prediction/overview#evaluation)
 
@@ -19,6 +19,12 @@ The starter consumes the Kaggle CSV and MP4 layout. It requires `id,target,time_
 Use fold 4 as a final local test and pass `--holdout 4` during development. Each development model trains on three of folds 0–3 and evaluates on the fourth. The comparison command requires identical source assignments, reserved fold, and labeled evaluation windows across methods. Compare mean AP and AP at 1.5 seconds, and inspect per-fold variability. Freeze the selected architecture and training settings before fitting on folds 0–3 and scoring fold 4 once.
 
 The first neural benchmark uses fixed-epoch AdamW and binary cross-entropy with a frozen ImageNet encoder. It records the seed, device, epochs, and batch size. Model scores on curated windows measure ranking. Operational false-alert rate and alert lead time require separate evaluation on complete recordings.
+
+## DINOv2 development evaluation
+
+The original ResNet test has used fold 4. The next encoder skips that fold entirely. It samples four frames at 0.5-second intervals, ending at the same cutoffs as the original benchmark. It preserves aspect ratio at 392 × 224. Each development source contributes three rows, with identical scores for the three negative windows. See the [decision log](../decision_reasons.md) for the model comparison.
+
+The comparison reports the mean of per-fold AP values. Accuracy, precision, recall, F1 and false-positive rate pool the out-of-fold predictions separately at each horizon. The matched-recall table uses a cutoff estimated on those same predictions, so use it to compare models at equal sensitivity. The inner calibration report estimates each cutoff from the three training folds, rotating through them to generate scores. It then applies that cutoff to the fourth development fold. Model selection still used development results. Independent testing of the selected recipe needs fresh sources.
 
 ## Follow-up protocol for operational metrics
 

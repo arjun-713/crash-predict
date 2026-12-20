@@ -1,0 +1,139 @@
+# Decision reasons
+
+This log explains the major decisions in the dashcam collision anticipation project. Add an entry when we choose or change the dataset, labels, splits, preprocessing, encoder, model, training recipe, metrics, alert policy, or deployment approach. Write each entry as a question and answer. Record what we chose, why, which alternatives we tried or deferred, what evidence we used, and what would change the decision. Keep earlier entries when a later result changes our mind.
+
+## 1. Project and dataset
+
+### What are we predicting, and why?
+
+**Answer.** We predict whether the camera vehicle is approaching a collision or near miss from its road-facing dashcam footage. We want to know whether a model can recognize the lead-up early enough to be useful. The input ends before the event, so the model cannot use the impact itself as evidence.
+
+### Which dataset did we choose, and why?
+
+**Answer.** We chose Nexar’s Kaggle release because it provides ego-centric footage, event and alert timestamps, and an evaluation protocol at 0.5, 1.0, and 1.5 seconds before impact. We verified all 1,500 labeled training videos, split evenly between normal driving and collisions or near misses. The Kaggle layout also matches our loader. CCD and DoTA remain candidates for testing generalization after we align ego involvement and event labels. We have left the separate Kaggle competition test set outside the local workflow. [Nexar dataset](https://www.kaggle.com/competitions/nexar-collision-prediction/data) · [Local data protocol](docs/data-and-evaluation.md)
+
+### How did we split training, validation, and testing?
+
+**Answer.** We used five stratified folds of 300 source videos with seed 42. Every window from the same source stays in its fold, which prevents overlapping clips from appearing on both sides of a split. Each development model trains on 900 videos and validates on 300. We rotate the validation fold through folds 0–3 and reserve fold 4 from both supervised fitting and model selection. The final local run will train on the 1,200 development videos and evaluate once on the 300 reserved videos. The split groups by source ID. If we later obtain reliable drive IDs, we can check whether related recordings share a fold. [Evaluation protocol](docs/data-and-evaluation.md)
+
+## 2. Inputs and training
+
+### What video context did we choose, and why?
+
+**Answer.** We sample 16 frames at 8 FPS, giving about two seconds of context. We resize and pad each frame to 96 × 96 while preserving its aspect ratio. This was a practical starting point for the first benchmark on the MacBook Air. All methods share the same cutoffs. Each positive gets a window at each of the three pre-impact horizons. Each normal video supplies one midpoint window reused across the three horizons.
+
+The first real run exposed one short-history clip, `00383`. At its 1.5-second cutoff, the requested window started before the recording. We repeat the frame at time zero for those missing samples so the recording stays in every comparison and every frame still precedes the cutoff. We also added backward keyframe seeking to reduce decode work. The optimized and from-start decoders returned identical sampled frames on the 12 Nexar videos checked. [Sampler](src/dashcam_anticipation/video.py)
+
+### Which encoder did we choose, and why?
+
+**Answer.** We chose a frozen ResNet-18 initialized with ImageNet weights. It gives each frame a 512-dimensional feature vector and ran successfully on the M5 through PyTorch MPS. Freezing it lets us cache features once and give each prediction head the same representation. That keeps the first experiment focused on how the heads use the available frames. We deferred fully fine-tuning the encoder and trying VideoMAE, MViT, or V-JEPA2. None of those options has been evaluated on our split yet. [Encoder implementation](src/dashcam_anticipation/neural.py)
+
+### Which training strategies did we compare, and why?
+
+**Answer.** We trained six strategies on the same development split. Three CPU logistic regression baselines use pooled RGB from the final frame, Lucas-Kanade optical flow across the last four frames, or both. They give us inexpensive reference points and test whether the current motion features add signal.
+
+The three neural strategies use the same frozen features. The last-frame linear head tests how far one frame can go. The mean-pooled linear head averages every frame and tests whether seeing more of the scene helps. The forward-only GRU learns from the ordered sequence and also has more trainable parameters. For the neural comparison we used binary cross-entropy, AdamW, 10 epochs, and batches of 32. We kept exponential anticipation loss and alternate window lengths for later controlled experiments. [Training implementation](src/dashcam_anticipation/neural.py)
+
+## 3. Model selection
+
+### What did we measure, and why did we start with AP?
+
+**Answer.** We measured average precision at 0.5, 1.0, and 1.5 seconds before impact, then averaged the three values. AP compares ranking quality across thresholds and matches the type of metric used by Nexar. We look at mean AP and AP at 1.5 seconds because a model with more warning time is the research goal. Accuracy and F1 answer threshold-dependent questions and were outside this comparison. [Nexar evaluation](https://www.kaggle.com/competitions/nexar-collision-prediction/overview#evaluation)
+
+### Which model did we choose to take into the final local test, and why?
+
+**Answer.** We selected the **frozen ResNet-18 with mean pooling and a linear head** using development results. It led on the first development fold and on three of the four development folds overall. It had the highest four-fold mean AP and the highest AP at 1.5 seconds. Its mean AP lead over the last-frame ResNet was only 0.0033, so the size of the benefit from using multiple frames is still uncertain. We froze the choice before the final local test described below.
+
+| Strategy | AP at 0.5 s | AP at 1.0 s | AP at 1.5 s | Mean AP |
+|---|---:|---:|---:|---:|
+| ResNet mean pool | 0.6911 | 0.6785 | 0.6709 | 0.6802 |
+| ResNet last frame | 0.6932 | 0.6746 | 0.6630 | 0.6769 |
+| ResNet GRU | 0.6600 | 0.6481 | 0.6424 | 0.6502 |
+| RGB logistic regression | 0.6091 | 0.5976 | 0.5831 | 0.5966 |
+| RGB and flow logistic regression | 0.5728 | 0.5854 | 0.5581 | 0.5721 |
+| Flow logistic regression | 0.5674 | 0.5760 | 0.5486 | 0.5640 |
+
+These results come from the local benchmark across folds 0–3. The run artifacts are kept in the Git-ignored `runs/` directory. [Fold 0 comparison](runs/comparison-fold0.json) · [Four-fold comparison](runs/comparison-dev.json)
+
+### Why did we pass on the other models for this test?
+
+**Answer.** The last-frame ResNet won at 0.5 seconds and remains a close alternative. Mean pooling got the nod because it did better at the earlier 1.5-second horizon and across horizons on average. The GRU fit the training data more closely on fold 0 without improving validation AP over mean pooling. We passed on that GRU configuration and would revisit it with an experiment that separates sequence order from model capacity. RGB logistic regression remains our strongest CPU reference. Our pooled optical-flow features lowered mean AP when added to RGB, so we dropped that combination from the final-test candidate list. Other motion features and fusion methods remain untested.
+
+## 4. Final local test
+
+### How did we pick an alert threshold, and why?
+
+**Answer.** We pooled the 1,200 out-of-fold development scores at 1.5 seconds and selected the highest threshold that achieved at least 80% recall. This choice favors catching events early and limits false positives as far as the target recall allows for a single threshold. The threshold was **0.373003**. It caught 480 of 600 positives and flagged 363 of 600 normal clips in development. We saved the threshold and training settings before opening fold 4, then applied the same cutoff at all three test horizons. A score at or above the threshold counts as a positive. [Frozen configuration](runs/holdout-config.json)
+
+### How did the selected model do on fold 4?
+
+**Answer.** We retrained only the selected head on all 1,200 development videos with the frozen recipe and evaluated it on 300 test videos. Mean AP was **0.6837**. The model found **116 of 150** positives at 1.5 seconds and flagged **87 of 150** normal clips. The shorter horizons reuse the same negative clips and scores, so their false-positive rates match.
+
+| Lead time | AP | Precision | Recall | F1 | Accuracy | False-positive rate |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.5 s | 0.7004 | 57.8% | 79.3% | 0.669 | 60.7% | 58.0% |
+| 1.0 s | 0.6848 | 57.4% | 78.0% | 0.661 | 60.0% | 58.0% |
+| 1.5 s | 0.6658 | 57.1% | 77.3% | 0.657 | 59.7% | 58.0% |
+
+The test mean AP is close to the development mean AP of 0.6802. The fixed threshold missed the 80% recall target on fold 4 and generated too many false positives for an alerting prototype. We keep this model and threshold as the benchmark reference. The rates above describe balanced, curated clips. Alerts per hour and mean alert lead time require testing on complete recordings. [Fixed-threshold results](runs/holdout-fold4/fixed-threshold-results.json)
+
+## 5. Reducing false alarms on the development folds
+
+### What was going wrong with ResNet-18?
+
+**Answer.** At 1.5 seconds, 363 of 600 normal development clips crossed the original threshold. A simple brightness or motion filter looked unpromising. For example, the middle half of the false alarms had mean normalized optical-flow magnitudes from 0.0046 to 0.0115. The middle half of correctly detected events ranged from 0.0042 to 0.0093. That overlap motivated a test of **where the scene changes** alongside **what the latest frame shows**. These measurements do not identify the cause of individual errors.
+
+### Why did we change the encoder and frame sampling?
+
+**Answer.** We chose a frozen DINOv2 ViT-S/14 for the next experiment. It gives us a grid of image features, so we can compare the same parts of the road across frames. The old 96 × 96 input left about 54 pixels of image height for a typical widescreen video. We now preserve the aspect ratio inside 392 × 224 pixels. To limit GPU work, we sample four frames at 0, 0.5, 1.0 and 1.5 seconds before each window ends. We keep the same source IDs and pre-event endpoints. At the 1.5-second evaluation horizon the entire input runs from 3.0 to 1.5 seconds before the event.
+
+We encoded only folds 0–3 on the Mac's MPS GPU and cached the features. Each frame is encoded independently. Each window selects its four frames before computing temporal differences. Neither the timestamp, video ID, fold, nor annotation is a classifier input. We changed the encoder, resolution, sampling and head together, so this comparison cannot isolate the benefit of DINOv2 alone. [Encoder and replay](src/dashcam_anticipation/dino.py)
+
+### What did we train, and which parts helped?
+
+**Answer.** We averaged patch features across the latest frame and across its central road region. That gives the spatial classifier 768 inputs. We also measured cosine distance between corresponding patches in consecutive frames. We summarized the changes over a 4 × 7 grid and across the full image, including their spread and how they evolved. These 164 features describe visual change, which can include camera movement.
+
+We fitted a regularized logistic regression to the spatial features and then to all 932 features. Each scaler learned from its own training split. We also trained 100 shallow gradient-boosted trees on the change features alone. The selected **DINOv2 ensemble** averages the combined logistic score with the tree score, giving them 70% and 30% weight respectively. The heads train on CPU from the GPU cache. [Classifier recipes](src/dashcam_anticipation/probes.py)
+
+| Development model | AP at 0.5 s | AP at 1.0 s | AP at 1.5 s | Mean AP | False positives at 80% early recall |
+|---|---:|---:|---:|---:|---:|
+| ResNet-18 mean pool | 0.6911 | 0.6785 | 0.6709 | 0.6802 | 363 / 600 |
+| DINOv2 spatial only | 0.7746 | 0.7384 | 0.7082 | 0.7404 | 276 / 600 |
+| DINOv2 changes only, trees | 0.6604 | 0.6641 | 0.6557 | 0.6601 | 367 / 600 |
+| DINOv2 spatial and changes, logistic | 0.8049 | 0.7742 | 0.7478 | 0.7756 | 254 / 600 |
+| **DINOv2 ensemble** | **0.8112** | **0.7856** | **0.7607** | **0.7858** | **252 / 600** |
+
+Adding change features to the spatial logistic model raised mean AP by 0.0352. The ensemble then improved mean AP on all four folds, though its lead over the combined logistic model on fold 2 was just 0.0006. It prevented only two more false positives overall at matched recall. Keep the combined logistic model as a simpler alternative if inference cost matters.
+
+We explored different pooling methods, regularization strengths, kernel ridge regression, motion weights and blends on these same development folds. With tree weights of 15%, 30% and 50%, mean AP was 0.7844, 0.7858 and 0.7781. We chose 30% for its mean AP and 1.5-second AP. The small lead over 15% may be sampling noise. These are model-selection results. [Comparison of ten models](runs/comparison-v2.json)
+
+### Did accuracy, precision and F1 improve at the same recall?
+
+**Answer.** Yes. We pooled each model's out-of-fold scores and picked its highest cutoff reaching 80% recall at 1.5 seconds. Each model caught 480 of 600 events. The ensemble corrected 177 old false alarms and introduced 66 new ones, for **111 fewer false alarms**. It also recovered 64 missed events while missing 64 events ResNet had caught. Equal recall does not mean both models found the same events.
+
+| At 1.5 seconds | Accuracy | Precision | Recall | F1 | False-positive rate |
+|---|---:|---:|---:|---:|---:|
+| ResNet at matched recall | 59.75% | 56.94% | 80.00% | 0.6653 | 60.50% |
+| Ensemble at matched recall | 69.00% | 65.57% | 80.00% | 0.7207 | 42.00% |
+| ResNet at 0.5 cutoff | 61.50% | 61.31% | 62.33% | 0.6182 | 39.33% |
+| Ensemble at 0.5 cutoff | 69.33% | 68.41% | 71.83% | 0.7008 | 33.17% |
+
+The 0.5 cutoff improves accuracy slightly over the ensemble's matched-recall cutoff but misses 49 additional events. We kept the early-recall objective. For future offline replay, we fitted the ensemble on all 1,200 development sources and saved the pooled cutoff of **0.444884** with it. The scores come from a balanced sample and should not be read as real-world crash probabilities.
+
+### How did we check the threshold without using the evaluation fold's labels?
+
+**Answer.** The matched-recall table sets and measures each cutoff on the same development predictions. To check how well a cutoff transfers, we also held out one outer fold at a time. Within the remaining three folds, we trained on two and scored the third in rotation. We chose the 80% early-recall cutoff from those inner predictions, fitted the model again on all three training folds and applied that cutoff unchanged to the outer fold at every horizon.
+
+| Outer validation horizon | Accuracy | Precision | Recall | F1 | False-positive rate |
+|---|---:|---:|---:|---:|---:|
+| 0.5 s | 70.67% | 66.53% | 83.17% | 0.7393 | 41.83% |
+| 1.0 s | 70.75% | 66.58% | 83.33% | 0.7402 | 41.83% |
+| 1.5 s | 68.92% | 65.57% | 79.67% | 0.7193 | 41.83% |
+
+At 1.5 seconds we caught 478 of 600 events and flagged 251 of 600 normal clips. The inner procedure isolates threshold fitting. We still used the development results to choose features and models. Fold 4 was already examined for the original ResNet test, so we left it out of this iteration. **We need fresh labeled footage to estimate the selected ensemble's test performance.** The remaining false alarms rule out live driving alerts. [Threshold results](runs/dino-dev/inner-calibration.json) · [Reproduction steps](README.md#reproduce-the-dinov2-experiment)
+
+## 6. Decisions still open
+
+### Which mistakes should we investigate next?
+
+**Answer.** Start with the 186 normal clips flagged by both models and the 56 events both missed at matched recall. Review development footage to distinguish recurring traffic situations from camera or sampling artifacts. Test any hard-negative mining inside training folds, then measure alerts per hour on continuous normal footage and lead time on unseen events. Record new data, model, threshold and deployment decisions here. [Project plan](PLAN.md)

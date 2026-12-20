@@ -16,7 +16,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-neural = ["torch>=2.11", "torchvision>=0.26"]
+neural = [
+    "timm>=1.0.15,<2",
+    "torch>=2.11",
+    "torchvision>=0.26",
+]
 
 [project.scripts]
 dashcam = "dashcam_anticipation.cli:main"
@@ -26,6 +30,9 @@ dev = ["pytest>=8", "ruff>=0.11"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+dashcam_anticipation = ["dashboard_ui/*"]
 
 [tool.ruff]
 line-length = 100
