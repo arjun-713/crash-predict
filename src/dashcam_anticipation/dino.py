@@ -147,7 +147,7 @@ def encode_dino(args):
 
 
 @torch.inference_mode()
-def replay_dino(args, bundle):
+def replay_dino(args, bundle, *, encoder=None, end=None, progress=None):
     """Encode each frame once at 4 Hz, scoring four half-second-spaced frames per tick."""
     from .geometry import ROAD_MODES, agent_features, road_features
     from .neural import select_device
@@ -159,11 +159,13 @@ def replay_dino(args, bundle):
     ticks_per_second = 4
     lags = np.array([round(offset * ticks_per_second) for offset in OFFSETS])
     history = int(lags.max())
-    ticks = math.ceil(video_duration(args.video) * ticks_per_second)
+    duration = video_duration(args.video)
+    ticks = math.ceil((duration if end is None else min(duration, end)) * ticks_per_second)
     if ticks <= history:
         raise ValueError("Video is too short for 1.5 seconds of history")
     device = select_device(args.device)
-    encoder = load_encoder(args.checkpoint, device)
+    if encoder is None:
+        encoder = load_encoder(args.checkpoint, device)
     times = [tick / ticks_per_second for tick in range(ticks)]
     samples = sample_frames(args.video, times, size=SIZE)
     detector = None
@@ -190,4 +192,6 @@ def replay_dino(args, bundle):
         for tick, score in enumerate(scores, start=max(history, start)):
             points.append({"timestamp_s": times[tick], "score": float(score)})
         previous = tokens[-history:]
+        if progress:
+            progress(min(start + len(frames), ticks), ticks)
     return points

@@ -9,6 +9,7 @@ import av
 import joblib
 import numpy as np
 
+from .alerts import annotate, evaluate_alerts
 from .baseline import MODES, describe_window, fit_model, recording_features
 from .dashboard import serve
 from .data import make_folds, read_recordings
@@ -111,6 +112,18 @@ def encode(args: argparse.Namespace) -> None:
     encode_recordings(args)
 
 
+def benchmark_video(args):
+    from .video_benchmark import benchmark_video as run
+
+    run(args)
+
+
+def encode_video(args):
+    from .foundation import encode_video as run
+
+    run(args)
+
+
 def encode_dino(args: argparse.Namespace) -> None:
     from .dino import encode_dino as run
 
@@ -170,6 +183,7 @@ def replay(args: argparse.Namespace) -> None:
                 "mode": mode,
                 "threshold": bundle["threshold"],
                 "points": points,
+                "alerts": annotate(points, bundle["threshold"])["alerts"],
             },
         )
         print(f"Wrote {len(points)} offline scores to {args.output}")
@@ -194,6 +208,26 @@ def replay(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    command = subparsers.add_parser("encode-video", help="Extract frozen video features")
+    command.add_argument("--data", type=Path, default=Path("data/nexar"))
+    command.add_argument("--splits", type=Path, default=Path("runs/folds.json"))
+    command.add_argument("--holdout", type=int, default=4)
+    command.add_argument("--backbone", choices=("videomae", "vjepa2", "resnet4"), required=True)
+    command.add_argument("--weights-dir", type=Path, default=Path("runs"))
+    command.add_argument("--device", default="auto")
+    command.add_argument("--output", type=Path, required=True)
+    command.set_defaults(run=encode_video)
+
+    command = subparsers.add_parser(
+        "benchmark-video", help="Compare temporal models and distillation"
+    )
+    benchmark_arguments(command)
+    command.add_argument("--device", default="auto")
+    command.add_argument("--scene", type=Path, default=Path("runs/dino.npz"))
+    command.add_argument("--flow", type=Path, default=Path("runs/features.npz"))
+    command.add_argument("--student", type=Path, default=Path("runs/resnet4.npz"))
+    command.set_defaults(run=benchmark_video)
 
     command = subparsers.add_parser("prepare", help="Create a deterministic source-level split")
     command.add_argument("--data", type=Path, required=True)
@@ -308,6 +342,22 @@ def main() -> None:
     )
     command.set_defaults(run=compare)
 
+    command = subparsers.add_parser(
+        "evaluate-alerts", help="Evaluate sustained alerts on out-of-fold recordings"
+    )
+    command.add_argument("--models", type=Path, default=Path("runs/dino-dev"))
+    command.add_argument("--data", type=Path, default=Path("data/nexar"))
+    command.add_argument("--splits", type=Path, default=Path("runs/folds.json"))
+    command.add_argument("--holdout", type=int, default=4)
+    command.add_argument("--seed", type=int, default=42)
+    command.add_argument(
+        "--per-class", type=int, default=20, help="Videos per class per fold, zero for all"
+    )
+    command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
+    command.add_argument("--device", default="auto")
+    command.add_argument("--output", type=Path, default=Path("runs/alerts"))
+    command.set_defaults(run=evaluate_alerts)
+
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
     command.add_argument("--video", type=Path, required=True)
     command.add_argument("--model", type=Path, required=True, help="Locally produced model")
@@ -321,10 +371,14 @@ def main() -> None:
     command.add_argument("--port", type=int, default=8765)
     command.add_argument("--data", type=Path, default=Path("data/nexar"))
     command.add_argument("--review", type=Path, help="Defaults to review.json beside the event log")
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
     command.set_defaults(run=serve)
 
     for name in (
         "prepare",
+        "evaluate-alerts",
+        "encode-video",
+        "benchmark-video",
         "extract",
         "encode",
         "benchmark",
@@ -353,6 +407,11 @@ def main() -> None:
         args.events.emit("interrupted", "Command interrupted")
         parser.exit(130, "Interrupted\n")
     except ModuleNotFoundError as error:
+        if error.name == "transformers":
+            parser.exit(
+                1,
+                "Install video dependencies with uv sync --locked --extra neural --extra video.\n",
+            )
         if error.name not in {"torch", "torchvision", "timm"}:
             raise
         args.events.emit("error", "Neural dependencies are missing")

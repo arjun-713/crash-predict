@@ -1,0 +1,139 @@
+import io
+import json
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from dashcam_anticipation.alerts import annotate, episodes, select_sources, summarize
+from dashcam_anticipation.dashboard import request_handler
+from dashcam_anticipation.studio import MAX_BYTES, copy_upload
+
+
+def points(scores):
+    return [{"timestamp_s": 1.5 + i / 4, "score": s} for i, s in enumerate(scores)]
+
+
+def test_confirmation_time_rearm_and_premature_warning():
+    series = points([0.6, 0.1, 0.5, 0.5, 0.5, 0.1, 0.1, 0.7, 0.1, 0.1, 0.1, 0.8, 0.8, 0.8])
+    assert episodes(series, 0.5) == [2.5, 4.75]
+    assert episodes(series[:4], 0.5) == []
+    caught = annotate(series, 0.5, 6.75)
+    assert caught["premature"] == 1
+    assert caught["lead_s"] == 2
+    assert annotate(series, 0.5, 8.5)["outcome"] == "miss"
+    assert annotate(series, 0.5, 2.5)["outcome"] == "miss"
+    extras = {"duration": 9, "scored_until": 9, "processing_s": 1}
+    rows = [dict(extras, event=6.75, **caught), dict(extras, event=None, **annotate(series, 0.5))]
+    report = summarize(rows)
+    assert report["recall"] == 1
+    assert report["flagged_normal"] == 1
+    assert report["false_episodes"] == 2
+    assert report["curated_episodes_per_hour"] == 800
+    rows[0].update(annotate([], 0.5, 6.75))
+    assert summarize(rows)["mean_lead_s"] is None
+
+
+def test_balanced_alert_sample_excludes_reserved_sources():
+    recs = [SimpleNamespace(video_id=str(i), target=i % 2) for i in range(18)]
+    folds = {str(i): i // 6 for i in range(18)}
+    sample = select_sources(recs, folds, 2, 2, 42)
+    assert sample == select_sources(recs, folds, 2, 2, 42)
+    assert len(sample) == 8
+    assert all(folds[r.video_id] != 2 for r in sample)
+    assert sum(r.target for r in sample) == 4
+
+
+def test_replay_api_is_local_and_membership_limited(tmp_path):
+    folder = tmp_path / "alerts"
+    folder.mkdir()
+    (folder / "report.json").write_text(json.dumps({"rows": [{"id": "001"}]}))
+    for name in ("001", "002"):
+        (folder / f"{name}.json").write_text('{"points":[]}')
+    with ThreadingHTTPServer(
+        ("127.0.0.1", 0), request_handler(tmp_path / "training.jsonl", tmp_path)
+    ) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for path, code in [
+                ("/replay", 200),
+                ("/replay.js", 200),
+                ("/api/sample/001", 200),
+                ("/api/sample/002", 404),
+            ]:
+                with closing(HTTPConnection(*server.server_address, timeout=2)) as conn:
+                    conn.request("GET", path)
+                    assert conn.getresponse().status == code
+            for origin, code in [
+                ("https://example.com", 403),
+                (f"http://127.0.0.1:{server.server_port}", 400),
+            ]:
+                with closing(HTTPConnection(*server.server_address, timeout=2)) as conn:
+                    conn.request(
+                        "POST",
+                        "/api/analyze",
+                        b"not a video!",
+                        {"Content-Type": "application/octet-stream", "Origin": origin},
+                    )
+                    assert conn.getresponse().status == code
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_upload_rejects_truncated_and_oversized_files():
+    blob = b"1234ftyp1234abc"
+    for size in (len(blob) + 1, MAX_BYTES + 1):
+        with pytest.raises(ValueError):
+            copy_upload(io.BytesIO(blob), io.BytesIO(), size)
+    dst = io.BytesIO()
+    copy_upload(io.BytesIO(blob), dst, len(blob))
+    assert dst.getvalue() == blob
+
+
+def test_anticipation_loss_gradient_and_causality():
+    torch = pytest.importorskip("torch")
+    from dashcam_anticipation.video_benchmark import CausalGRU, sequence_loss
+
+    logits = torch.zeros(3, 4, requires_grad=True)
+    labels = torch.tensor([0.0, 1.0, 1.0])
+    horizons = torch.tensor([500, 500, 1500])
+    sequence_loss(logits, labels, horizons, True).backward()
+    assert torch.all(logits.grad[0] == logits.grad[0, 0])
+    assert torch.all(logits.grad[1].abs() > logits.grad[2].abs())
+    assert torch.all(logits.grad[1].abs().diff() > 0)
+    model = CausalGRU().eval()
+    x = torch.randn(2, 8, 512)
+    expected = model(x)
+    x[:, 4:] = 100
+    torch.testing.assert_close(model(x)[:, :4], expected[:, :4])
+
+
+def test_teacher_never_sees_outer_labels_and_alignment_fails_closed():
+    pytest.importorskip("torch")
+    from dashcam_anticipation.video_benchmark import aligned, teacher_scores
+
+    folds = np.repeat(np.arange(4), 8)
+    x = np.random.default_rng(8).normal(size=(32, 10))
+    y = np.tile([0, 1], 16)
+    train = folds != 3
+    a = teacher_scores(x, y, folds, train)
+    y[~train] = 1
+    b = teacher_scores(x, y, folds, train)
+    np.testing.assert_array_equal(a, b)
+    y[folds == 0] = 0
+    c = teacher_scores(x, y, folds, train)
+    np.testing.assert_array_equal(a[:8], c[:8])
+    cache = {
+        "ids": np.array(["a", "b"]),
+        "horizons": np.array([500, 500]),
+        "targets": np.array([0, 1]),
+        "endpoints": np.arange(2),
+    }
+    with pytest.raises(ValueError, match="endpoints"):
+        aligned(cache, {**cache, "endpoints": np.array([0, 5])})

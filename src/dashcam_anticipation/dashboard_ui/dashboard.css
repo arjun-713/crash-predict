@@ -1014,3 +1014,14 @@ footer {
   width: 48%;
   height: 48%;
 }
+.mobile-replay {
+  display: none;
+}
+@media (max-width: 820px) {
+  .mobile-replay {
+    display: inline-block;
+    color: var(--blue);
+    font-size: 0.9rem;
+    margin: 6px 0;
+  }
+}

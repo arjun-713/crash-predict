@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Dashcam · Video review</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+    <link rel="stylesheet" href="/replay.css" />
+    <script src="/replay.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell mast">
+        <svg
+          width="34"
+          height="34"
+          viewBox="0 0 36 36"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.3"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M3 12V7Q3 4 6 4H13M23 4H30Q33 4 33 7V12M33 24V29Q33 32 30 32H23M13 32H6Q3 32 3 29V24" />
+          <path stroke="#76dfbf" d="M8 26L14 10M28 26L22 10M18 25V21M18 16V14" />
+        </svg>
+        <h1>Dashcam <span>Video review</span></h1>
+        <a id="monitor" href="/">Training dashboard <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="toolbar">
+        <div>
+          <h2>Collision anticipation</h2>
+          <p>Review recorded footage with the DINOv2 ensemble</p>
+        </div>
+        <div class="controls">
+          <button id="save" disabled>Export JSON</button><button id="choose">Open video</button
+          ><input id="upload" type="file" accept=".mp4,video/mp4" hidden />
+        </div>
+      </div>
+      <div class="row samples">
+        <label for="category">Examples</label>
+        <select id="category">
+          <option value="caught">Event caught</option>
+          <option value="miss">Missed event</option>
+          <option value="false_alarm">False alarm</option>
+          <option value="clear">Correctly clear</option>
+        </select>
+        <select id="source" aria-label="Recording"></select
+        ><button id="next-clip">Next clip →</button>
+        <p id="limits">Local MP4 · up to 512 MB and 10 min</p>
+      </div>
+      <div id="notice" hidden role="status">
+        <p id="message"></p>
+        <progress hidden id="job" max="1"></progress>
+      </div>
+      <div id="workspace">
+        <section id="movie">
+          <video id="film" muted playsinline controls preload="auto" aria-label="Dashcam recording"></video>
+          <div id="blank" hidden>
+            <strong>Review your own footage</strong>
+            <p>Choose an MP4 to run inference on this Mac.</p>
+          </div>
+        </section>
+        <aside class="panel">
+          <div class="row heading">
+            <h3 id="file">Recording</h3>
+            <span id="outcome"></span>
+          </div>
+          <div id="score-line">
+            <div>
+              <p>Current model score</p>
+              <strong id="score">—</strong>
+            </div>
+            <span id="clock">0.00 s</span>
+          </div>
+          <div id="scale"><i id="level"></i><b id="cut"></b></div>
+          <div id="score-info" class="row">
+            <span id="state-text">Waiting for video</span><span id="cutoff"></span>
+          </div>
+          <div id="events">
+            <h3>Alert history</h3>
+            <div id="jumps"></div>
+          </div>
+          <p id="interpretation"></p>
+        </aside>
+      </div>
+      <section class="panel" id="timeline">
+        <div class="row heading">
+          <h3>Score timeline</h3>
+          <div id="key"><span>Model score</span><span>Alert</span><span id="event-key">Event</span></div>
+        </div>
+        <canvas
+          id="trace"
+          tabindex="0"
+          aria-label="Score timeline. Select a point or use arrow keys to seek in quarter-second steps."
+        ></canvas>
+        <div class="row">
+          <p id="explain">
+            Select a point to seek. Three consecutive readings above the cutoff confirm an alert.
+          </p>
+          <p id="speed"></p>
+        </div>
+      </section>
+      <div id="audit" class="row"></div>
+      <footer>Offline research demo · Scores are uncalibrated · Unsuitable for driving alerts</footer>
+    </main>
+  </body>
+</html>

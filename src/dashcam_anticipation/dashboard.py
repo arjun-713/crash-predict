@@ -1,4 +1,4 @@
-"""Read-only training monitor with incremental telemetry and local clip playback."""
+"""Local training monitor with incremental telemetry and local clip playback."""
 
 import json
 import re
@@ -9,7 +9,12 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .studio import Studio
+
 ASSETS = {
+    "/replay": ("replay.html", "text/html"),
+    "/replay.css": ("replay.css", "text/css"),
+    "/replay.js": ("replay.js", "text/javascript"),
     "/": ("index.html", "text/html"),
     "/dashboard.css": ("dashboard.css", "text/css"),
     "/dashboard.js": ("dashboard.js", "text/javascript"),
@@ -49,7 +54,10 @@ def byte_range(header, size):
     return int(start), min(int(end), size - 1) if end else size - 1
 
 
-def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPRequestHandler]:
+def request_handler(
+    events_path: Path, data=None, review=None, device="auto"
+) -> type[BaseHTTPRequestHandler]:
+    studio = Studio(events_path.parent, device)
     assets = files("dashcam_anticipation").joinpath("dashboard_ui")
     review = review or events_path.with_name("review.json")
     videos = (data / "train").resolve() if data else None
@@ -59,10 +67,49 @@ def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPR
         return {row[0] for row in json.loads(review.read_bytes())["rows"]}
 
     class DashboardHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            host = self.headers.get("Host")
+            if (
+                self.path != "/api/analyze"
+                or host
+                not in {
+                    f"127.0.0.1:{self.server.server_port}",
+                    f"localhost:{self.server.server_port}",
+                }
+                or self.headers.get("Origin") != "http://" + host
+                or self.headers.get("Content-Type") != "application/octet-stream"
+            ):
+                return self.send_error(403)
+            try:
+                self.connection.settimeout(60)
+                token = studio.submit(self.rfile, int(self.headers.get("Content-Length", "0")))
+                self.reply(202, "application/json", {"job": token})
+            except (ValueError, OSError, RuntimeError) as exc:
+                self.reply(
+                    409 if isinstance(exc, RuntimeError) else 400,
+                    "application/json",
+                    {"error": str(exc)},
+                )
+
         def do_GET(self) -> None:
             url = urlsplit(self.path)
             try:
-                if url.path == "/api/events":
+                if url.path == "/api/samples":
+                    self.reply(200, "application/json", studio.samples())
+                elif match := re.fullmatch(r"/api/sample/([a-zA-Z0-9_-]+)", url.path):
+                    if match[1] not in {r["id"] for r in studio.samples()["rows"]}:
+                        return self.send_error(404)
+                    self.reply(
+                        200,
+                        "application/json",
+                        (studio.root / "alerts" / f"{match[1]}.json").read_bytes(),
+                    )
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", url.path):
+                    token, state = studio.current
+                    if match[1] != token:
+                        return self.send_error(404)
+                    self.reply(200, "application/json", state)
+                elif url.path == "/api/events":
                     cursor = parse_qs(url.query).get("cursor", [""])[0]
                     page = event_page(events_path, cursor)
                     page["review"] = str(review.stat().st_mtime_ns) if review.exists() else ""
@@ -82,10 +129,9 @@ def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPR
                 self.reply(500, "application/json", {"error": str(error)})
 
         def video(self, source):
-            if (
-                not videos
-                or not review.exists()
-                or source not in sources(review.stat().st_mtime_ns)
+            if not videos or not (
+                (review.exists() and source in sources(review.stat().st_mtime_ns))
+                or source in {row["id"] for row in studio.samples()["rows"]}
             ):
                 return self.send_error(404)
             path = (videos / f"{source}.mp4").resolve()
@@ -129,7 +175,7 @@ def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPR
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+                "default-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'",
             )
             self.end_headers()
             self.wfile.write(body)
@@ -141,7 +187,7 @@ def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPR
 
 
 def serve(args) -> None:
-    handler = request_handler(args.events, args.data, args.review)
+    handler = request_handler(args.events, args.data, args.review, args.device)
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
             print(f"Training dashboard · http://127.0.0.1:{server.server_port}", flush=True)
