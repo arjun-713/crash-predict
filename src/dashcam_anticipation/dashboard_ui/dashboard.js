@@ -11,6 +11,7 @@ const stages = {
   "benchmark-dino": "DINOv2 models",
   track: "Vehicle tracks",
   "benchmark-sequence": "Sequence heads",
+  "benchmark-growth": "Neural growth",
   compare: "Compare",
 };
 const labels = {
@@ -37,6 +38,15 @@ const labels = {
   scene_agent_mean: "Scene + vehicle mean",
   scene_agent_attention: "Scene + vehicle attention",
 };
+for (const [id, title] of Object.entries({
+  mlp16: "Fixed 16",
+  mlp128: "Fixed 128",
+  mlp_grow: "Growing MLP",
+})) {
+  labels[id] = title + " · selected";
+  labels[id + "_10"] = title + " · epoch 10";
+  labels[id + "_last"] = title + " · final";
+}
 const statusNames = { complete: "Completed", interrupted: "Interrupted", error: "Failed" };
 const modelName = (mode) => labels[mode] || mode;
 const fmt = (n) => n.toLocaleString("en-US");
@@ -96,7 +106,7 @@ function replayTarget() {
   if (r.at(-1).elapsed_s >= 1) return r;
   return [...runs.values()].findLast(
     (run) =>
-      ["benchmark-neural", "benchmark-sequence"].includes(run[0].stage) &&
+      ["benchmark-neural", "benchmark-sequence", "benchmark-growth"].includes(run[0].stage) &&
       run.at(-1).kind === "complete" &&
       run.some((e) => e.validation_ap),
   );
@@ -173,6 +183,17 @@ function showProgress(run) {
         "Batch " + progress.current + "/" + progress.total,
       );
       if (progress.loss != null) details.push("Batch loss " + progress.loss.toFixed(3));
+    }
+    if (task?.stage === "benchmark-growth") {
+      const sample = run.findLast((e) => e.network && e.model === task.model && e.fold === task.fold);
+      if (sample) {
+        details.push("Epoch " + sample.epoch + "/" + sample.epochs, sample.width + " neurons");
+        if (
+          finished % 3 === 0 &&
+          !run.some((e) => e.kind === "metrics" && e.fold === task.fold && e.model === task.model)
+        )
+          within = (1.5 * sample.epoch) / sample.epochs;
+      }
     }
     fraction = (finished + within) / cfg.total_models;
   } else if (progress?.total) {
@@ -548,6 +569,7 @@ function render() {
     if (sec >= full.at(-1).elapsed_s) replay = null;
   } else shown = full;
   showProgress(shown);
+  loadNetwork(shown);
   chartData(shown);
   showLog();
   showTable();
@@ -592,3 +614,215 @@ async function poll() {
     setTimeout(poll, 950);
   }
 }
+
+// The diagram follows one fixed inner validation clip per fold. Each row stores three
+// input dot products, the hidden bias and the output weight, in that order.
+const net = { run: null, groups: new Map(), key: "", index: null, unit: null, timer: null };
+const signed = (v) => (v > 0 ? "+" : "") + v.toFixed(3);
+const activation = ([scene, center, motion, bias]) => Math.max(0, scene + center + motion + bias);
+const contribution = (row) => activation(row) * row[4];
+function stopNet() {
+  clearInterval(net.timer);
+  net.timer = null;
+  $("net-play").textContent = "Play epochs";
+}
+function loadNetwork(events) {
+  const selected =
+    events[0]?.stage === "benchmark-growth"
+      ? events
+      : [...runs.values()].findLast((r) => r.some((e) => e.network));
+  if (!selected?.some((e) => e.network)) {
+    stopNet();
+    $("network").hidden = $("net-link").hidden = true;
+    return;
+  }
+  $("network").hidden = $("net-link").hidden = false;
+  const id = selected[0].run_id;
+  if (net.run !== id || selected.length < net.length) {
+    stopNet();
+    net.run = id;
+    net.key = "";
+    net.index = net.unit = null;
+  }
+  net.length = selected.length;
+  net.groups.clear();
+  for (const e of selected) {
+    if (!e.network) continue;
+    const key = e.model + "-" + e.fold;
+    if (!net.groups.has(key)) net.groups.set(key, []);
+    net.groups.get(key).push(e);
+  }
+  const latestKey = [...net.groups.keys()].at(-1);
+  const follow = !net.key && !statusNames[selected.at(-1).kind];
+  net.current = net.groups.has(net.key)
+    ? net.key
+    : follow
+      ? latestKey
+      : net.groups.has("mlp_grow-0")
+        ? "mlp_grow-0"
+        : latestKey;
+  options(
+    $("net-series"),
+    [...net.groups].map(([key, rows]) => [
+      key,
+      labels[rows[0].model].split(" · ")[0] + " · Fold " + rows[0].fold,
+    ]),
+    net.current,
+  );
+  $("net-context").textContent =
+    (statusNames[selected.at(-1).kind] ? "Recorded" : replay ? "Replay" : "Training") +
+    " · Inner validation · One event clip per fold, 1.5 s ahead";
+  renderNetwork();
+}
+function netRows() {
+  return net.groups.get(net.current);
+}
+function seekNet(index) {
+  stopNet();
+  net.key = net.current;
+  net.index = index;
+  renderNetwork();
+}
+$("net-series").onchange = (e) => {
+  net.current = e.target.value;
+  net.unit = null;
+  seekNet(null);
+};
+$("net-slider").oninput = (e) => seekNet(Number(e.target.value) - 1);
+$("net-follow").onclick = () => {
+  seekNet(null);
+  net.key = "";
+};
+$("net-best").onclick = () => {
+  const rows = netRows();
+  seekNet(rows.indexOf(rows.reduce((a, b) => (a.validation_loss <= b.validation_loss ? a : b))));
+};
+$("net-play").onclick = () => {
+  if (net.timer) return stopNet();
+  net.key = net.current;
+  if (net.index === null || net.index >= netRows().length - 1) net.index = 0;
+  $("net-play").textContent = "Pause";
+  renderNetwork();
+  net.timer = setInterval(() => {
+    if (++net.index >= netRows().length - 1) {
+      net.index = netRows().length - 1;
+      stopNet();
+    }
+    renderNetwork();
+  }, 300);
+};
+function renderNetwork() {
+  const rows = netRows();
+  if (!rows?.length) return;
+  const index = Math.min(net.index ?? rows.length - 1, rows.length - 1);
+  const e = rows[index],
+    units = e.network.units,
+    values = units.map(contribution);
+  const largest = Math.max(...values.map(Math.abs));
+  const selected =
+    net.unit !== null && net.unit < units.length
+      ? net.unit
+      : values.findIndex((v) => Math.abs(v) === largest);
+  const unit = units[selected];
+  $("net-epoch").textContent = "Epoch " + e.epoch + "/" + e.epochs;
+  $("net-slider").max = rows.length;
+  $("net-slider").value = e.epoch;
+  $("net-width").textContent = e.width + " hidden neurons";
+  $("net-active").textContent = units.filter((v) => activation(v) > 0).length + " active on this clip";
+  $("net-loss").textContent = "Validation loss " + e.validation_loss.toFixed(4);
+  $("net-fp").textContent =
+    e.classification.fp +
+    " / " +
+    (e.classification.fp + e.classification.tn) +
+    " false alarms at " +
+    pct(e.classification.recall) +
+    " recall";
+  $("net-score").textContent = e.probe_score.toFixed(3);
+  $("net-source").textContent = "View #" + e.source;
+  $("net-source").disabled = !review?.rows.some((r) => r[0] === e.source);
+  $("net-source").onclick = () => {
+    stopNet();
+    manual = true;
+    showSample(e, "Network example");
+    $("footage").scrollIntoView({ block: "center" });
+  };
+  [...$("net-inputs").querySelectorAll("strong")].forEach((label, i) => {
+    label.textContent = signed(unit[i]);
+    label.style.color = unit[i] >= 0 ? "var(--teal)" : "var(--rust)";
+  });
+  const grid = $("net-units");
+  const cols = units.length === 16 ? 4 : units.length <= 64 || grid.parentElement.clientWidth < 510 ? 8 : 16;
+  grid.style.setProperty("--columns", cols);
+  while (grid.children.length > units.length) grid.lastChild.remove();
+  values.forEach((v, i) => {
+    let b = grid.children[i];
+    if (!b) {
+      b = node("button");
+      b.onclick = () => {
+        net.unit = i;
+        renderNetwork();
+      };
+      grid.append(b);
+    }
+    const color = v === 0 ? "#c2d1e2" : v > 0 ? "#08755f" : "#ad4726";
+    b.style.setProperty(
+      "--fill",
+      v === 0
+        ? color
+        : "color-mix(in srgb, " + color + " " + (38 + 62 * Math.sqrt(Math.abs(v) / largest)) + "%, white)",
+    );
+    b.title = "Neuron " + (i + 1) + " · logit " + signed(v);
+    b.setAttribute("aria-label", b.title);
+    b.setAttribute("aria-pressed", String(selected === i));
+  });
+  $("net-detail").replaceChildren(
+    node("strong", "Neuron " + (selected + 1)),
+    node("span", "Bias " + signed(unit[3])),
+    node("span", "ReLU " + activation(unit).toFixed(3)),
+    node("span", "Output weight " + signed(unit[4])),
+    node("strong", "Logit contribution " + signed(values[selected])),
+  );
+  const marks = $("net-marks");
+  marks.replaceChildren();
+  rows.forEach((row, i) => {
+    if (i && row.width === rows[i - 1].width) return;
+    const b = node("button", "Epoch " + row.epoch + " · " + row.width + " neurons");
+    b.onclick = () => seekNet(i);
+    b.setAttribute("aria-pressed", String(row.width === e.width));
+    marks.append(b);
+  });
+  drawNetworkLinks(unit, grid.children[selected]);
+}
+function drawNetworkLinks(unit, button) {
+  const canvas = $("net-wires");
+  const { c, w, h } = plotContext(canvas);
+  if (!w || !h) return;
+  const rect = canvas.getBoundingClientRect();
+  function point(el, side) {
+    const box = el.getBoundingClientRect();
+    return [
+      box.left - rect.left + box.width * (side === "left" ? 0 : side === "right" ? 1 : 0.5),
+      box.top - rect.top + box.height * (side === "top" ? 0 : side === "bottom" ? 1 : 0.5),
+    ];
+  }
+  const vertical = matchMedia("(max-width:820px)").matches;
+  const center = point(button);
+  function link([x, y], [x2, y2], value) {
+    const mx = (x + x2) / 2,
+      my = (y + y2) / 2;
+    c.beginPath();
+    c.moveTo(x, y);
+    if (vertical) c.bezierCurveTo(x, my, x2, my, x2, y2);
+    else c.bezierCurveTo(mx, y, mx, y2, x2, y2);
+    c.lineWidth = 1.7;
+    c.strokeStyle = value === 0 ? "#95a7bd" : value > 0 ? "#08755f" : "#ad4726";
+    c.stroke();
+  }
+  [...$("net-inputs").children].forEach((el, i) =>
+    link(point(el, vertical ? "bottom" : "right"), center, unit[i]),
+  );
+  link(center, point($("net-output"), vertical ? "top" : "left"), contribution(unit));
+}
+new ResizeObserver(() => {
+  if (!$("network").hidden) renderNetwork();
+}).observe($("net-flow"));

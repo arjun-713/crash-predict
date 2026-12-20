@@ -26,7 +26,8 @@
         </svg>
         <h1>Dashcam <span>Training monitor</span></h1>
         <nav>
-          <a href="#training">Training</a><a href="#validation">Validation</a><a href="#activity">Activity</a>
+          <a href="#training">Training</a><a href="#network" id="net-link" hidden>Network</a
+          ><a href="#validation">Validation</a><a href="#activity">Activity</a>
         </nav>
         <div id="connection" role="status">Connecting</div>
       </div>
@@ -126,6 +127,51 @@
           </div>
         </section>
       </div>
+      <section id="network" hidden>
+        <div class="toolbar">
+          <div>
+            <h2>Neural network</h2>
+            <p id="net-context"></p>
+          </div>
+          <div class="controls">
+            <select id="net-series" aria-label="Network and fold"></select>
+            <button id="net-best">Lowest loss</button>
+            <button id="net-play">Play epochs</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="row net-head">
+            <strong id="net-width"></strong>
+            <p id="net-active"></p>
+            <p id="net-loss"></p>
+            <p id="net-fp"></p>
+          </div>
+          <div id="net-flow">
+            <canvas id="net-wires" aria-hidden="true"></canvas>
+            <div id="net-inputs">
+              <div>Scene <span>384</span><strong></strong></div>
+              <div>Center <span>384</span><strong></strong></div>
+              <div>Motion <span>164</span><strong></strong></div>
+            </div>
+            <div id="net-units" role="group" aria-label="Hidden neurons"></div>
+            <div id="net-output">
+              Clip score<strong id="net-score"></strong><button id="net-source"></button>
+            </div>
+          </div>
+          <div class="row net-caption">
+            <span class="up">Raises score</span><span class="down">Lowers score</span
+            ><span class="off">Inactive</span>
+            <p>Choose a neuron to trace its connections.</p>
+          </div>
+          <div id="net-detail" class="row"></div>
+          <div class="row net-timeline">
+            <strong id="net-epoch"></strong>
+            <input type="range" aria-label="Network epoch" min="1" max="60" id="net-slider" />
+            <button id="net-follow">Latest epoch</button>
+          </div>
+          <div id="net-marks" class="row"></div>
+        </div>
+      </section>
       <section id="validation">
         <div class="toolbar">
           <div>

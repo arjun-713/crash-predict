@@ -258,8 +258,11 @@ function followSample(run, replaying) {
   if (!sample || performance.now() - lastSampleAt < 2000) return;
   if (!review.rows.some((r) => r[0] === sample.source)) return;
   lastSampleAt = performance.now();
+  showSample(sample, sample.network ? "Network example" : replaying ? "Recorded sample" : "Training sample");
+}
+function showSample(sample, title) {
   $("footage").querySelector(".controls").hidden = true;
-  $("clip-title").textContent = replaying ? "Recorded sample" : "Training sample";
+  $("clip-title").textContent = title;
   $("clip-id").textContent = "#" + sample.source;
   $("clip-description").textContent = sample.message;
   $("clip-outcome").textContent =

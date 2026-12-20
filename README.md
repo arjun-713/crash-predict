@@ -2,7 +2,7 @@
 
 Predict whether a road-facing dashcam clip is approaching a collision or near miss using frames available before the event. The project evaluates models on recorded footage and produces a timestamped risk-score timeline for offline review.
 
-The benchmark compares 22 variants across RGB and flow, ResNet-18, DINOv2, vehicle tracking and temporal attention. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
+The dashboard compares 31 configurations and checkpoints across RGB and flow, ResNet-18, DINOv2, vehicle tracking, temporal attention and growing neural classifiers. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
 
 ## Setup
 
@@ -100,6 +100,20 @@ uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neur
 The comparison command uses Bash or Zsh brace expansion. Use the directories from your previous benchmark commands. The vehicle runs compare boxes against geometry and uniform averaging against learned attention. Each fold saves its sequence checkpoints and validation predictions. The attention run additionally saves the fold's scene model and per-window vehicle and time weights. See [the decision log](decision_reasons.md#12-vehicle-and-temporal-attention) for the selection criteria and limitations.
 
 In **Clip review**, choose **Switch to vehicle attention** to keep the same source and see its vehicle-only prediction. Click one of the seven bars to pause at a sample. The percentages on the bars give the time weights. The boxes show track IDs and vehicle weights within the selected sample. IDs reset at each cutoff. Playback shows the nearest sample at 4 Hz. For **Scene + vehicle attention**, the display covers just the vehicle branch. These weights describe pooling over the entire pre-cutoff window. They are neither risk probabilities nor causal explanations. Omit `--attention` for a smaller export without overlays.
+
+## Watch a neural network grow
+
+Use the existing DINOv2 cache. This run trains small neural heads on the Mac GPU, keeping the video encoder frozen. Keep the dashboard open and select **Network**. The first command emits live measurements. The second refreshes the outer validation explorer after training.
+
+```bash
+uv run --locked --extra neural dashcam benchmark-growth --features runs/dino.npz --splits runs/folds.json --holdout 4 --device mps --epochs 60 --output runs/growth-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neural,dino-dev,mining-dev,gru-dev,road-dev,attention-dev,growth-dev}/predictions.csv --operating-points --dashboard-data runs/review.json --attention runs/attention-dev --output runs/comparison-v5.json --events runs/training.jsonl
+```
+
+- **Play epochs** replays the chosen fold and network. **Lowest loss** jumps to the best available inner validation epoch. The buttons below the slider jump to the first epoch at each width.
+- Select a dot to trace one hidden neuron. The three inputs show each feature group's contribution before the ReLU activation. The output weight times the activation gives the neuron's contribution to the logit. The clip score is the sigmoid of the summed contributions plus the output bias. Color intensity is relative to the largest absolute contribution at that epoch. **View** opens the recorded clip.
+- The diagram tracks one fixed inner validation event per fold at 1.5 seconds before the event. Its false alarm count covers the 90 normal inner videos with a fresh threshold per epoch. **Validation explorer** covers the outer predictions across 600 normal videos after refitting. The growing and fixed 16-neuron networks share a starting point and can produce identical early checkpoints.
+- To repeat the experiment, change the base seed with `--seed 142` or `--seed 242` and use a separate output directory for each. Compare each run separately because the model names repeat. See [the results and decision](decision_reasons.md#13-does-a-growing-neural-network-reduce-false-alarms).
 
 ## Replay a CPU baseline
 
