@@ -223,3 +223,32 @@ These cutoffs use pooled development predictions to catch at least 480 of 600 ev
 **Answer.** Keep the original scene ensemble for replay. The boxes model led on mean AP. Adding averaged vehicle scores gave the highest early AP by 0.0007 over the original, with one additional false alarm and a second inference pipeline. Learned weights did not beat averaging. These small differences give us little evidence of a reliable improvement. False alarms remain too frequent for driver alerts. The next evaluation needs independent footage and a fixed threshold. We saved the out-of-fold weights to inspect what the vehicle network emphasized. The weights alone cannot tell us which vehicle caused the incident or how the scene ensemble made its decision.
 
 [Attention model](src/dashcam_anticipation/attention.py) · [All 22 methods](runs/comparison-v4.json)
+
+## 13. Does a growing neural network reduce false alarms?
+
+### Why grow just the classifier?
+
+**Answer.** We kept the frozen DINOv2 encoder and used its 932 scene, center and motion features. This lets us change the classifier's capacity while holding the video input constant. We fit a standardizer on the training subset, applied 30% input dropout, then trained one ReLU hidden layer and a binary output with AdamW (learning rate 0.0003, weight decay 0.01, batch size 256). A training epoch here is a pass over cached feature vectors. It does not update DINOv2.
+
+We compared fixed widths of 16 and 128 with a model that starts at 16 and doubles up to 128. After five consecutive epochs without a 0.0001 improvement in inner validation loss, it adds a block at the next epoch and resets the patience counter. The new units have random input weights and zero output weights. This preserves the score at expansion and the existing optimizer state. Training can subsequently change those weights. We do not remove units. All models had 60 epochs and the same minibatch order within a fold and seed. The cost per epoch varies with width.
+
+### How did we separate the benefit of training longer from the benefit of growth?
+
+**Answer.** In each outer training fold, 720 sources fit the model and 180 determined the expansion schedule and lowest-loss epoch. We restarted on all 900 training sources with the same schedule and recorded predictions at epoch 10, the selected epoch and epoch 60 on the other 300 sources. The same 1,200 development videos and inner split assignments were used for all three random seeds. Fold 4 stayed excluded. These are repeated fits on the same data, not three independent test datasets.
+
+| Hidden layer | Epoch | False alarms, seeds 42 / 142 / 242 | Mean false alarms per 600 |
+|---|---|---|---:|
+| 16, before any growth | 10 | 263 / 265 / 265 | 264.3 |
+| Fixed 16 | 60 | 257 / 254 / 270 | 260.3 |
+| Growing 16 to 128 | 60 | 258 / 262 / 265 | 261.7 |
+| Fixed 128 | 10 | 244 / 252 / 262 | 252.7 |
+| Fixed 128 | 60 | 262 / 266 / 273 | 267.0 |
+| Original scene ensemble | Reference | 252 (one deterministic fit per fold) | 252.0 |
+
+For each method and seed we set the cutoff on pooled development scores to catch 480 of 600 events at 1.5 seconds. This diagnostic comparison holds recall constant. It does not estimate performance at an independently calibrated deployment threshold. A false alarm here means one flagged normal video at its midpoint, not an alert per hour.
+
+### Did we keep the larger model?
+
+**Answer.** No. The growing model reached 128 neurons in every run. All 12 inner selections favored a checkpoint before the first expansion. The full-length growing network made slightly fewer false alarms on average than it did at epoch 10, but a fixed 16-neuron network trained equally long did slightly better on average. The fixed 128-neuron head at epoch 10 beat our reference on one seed and tied it on another. Its advantage did not persist across seeds. We kept the existing scene ensemble. A future comparison needs independent footage and a locked cutoff.
+
+[Implementation](src/dashcam_anticipation/growth.py) · [Main run](runs/comparison-v5.json) · [Seed 142](runs/growth-142/compare.json) · [Seed 242](runs/growth-242/compare.json)
