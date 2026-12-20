@@ -1,62 +1,149 @@
-"""Host the read-only local dashboard and its event feed."""
+"""Read-only training monitor with incremental telemetry and local clip playback."""
 
 import json
+import re
+from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from urllib.parse import urlsplit
-
-from .telemetry import read_events
+from urllib.parse import parse_qs, urlsplit
 
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/dashboard.css": ("dashboard.css", "text/css"),
     "/dashboard.js": ("dashboard.js", "text/javascript"),
+    "/review.js": ("review.js", "text/javascript"),
 }
 
 
-def request_handler(events_path: Path) -> type[BaseHTTPRequestHandler]:
+def event_page(path, cursor):
+    """Only advance past newline-terminated events. Reset after log replacement or truncation."""
+    if not path.exists():
+        return {"events": [], "cursor": "0-0", "reset": bool(cursor)}
+    stat = path.stat()
+    prefix = f"{stat.st_ino}-"
+    offset = int(cursor.removeprefix(prefix)) if cursor.startswith(prefix) else 0
+    if not 0 <= offset <= stat.st_size:
+        offset = 0
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        complete = handle.read().rpartition(b"\n")
+    data = complete[0] + complete[1]
+    return {
+        "events": [json.loads(line) for line in data.splitlines() if line.strip()],
+        "cursor": prefix + str(offset + len(data)),
+        "reset": not offset,
+    }
+
+
+def byte_range(header, size):
+    if not header:
+        return 0, size - 1
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+    if not match or not any(match.groups()):
+        raise ValueError("Invalid byte range")
+    start, end = match.groups()
+    if not start:
+        return max(0, size - int(end)), size - 1
+    return int(start), min(int(end), size - 1) if end else size - 1
+
+
+def request_handler(events_path: Path, data=None, review=None) -> type[BaseHTTPRequestHandler]:
     assets = files("dashcam_anticipation").joinpath("dashboard_ui")
+    review = review or events_path.with_name("review.json")
+    videos = (data / "train").resolve() if data else None
+
+    @lru_cache(maxsize=1)
+    def sources(version):
+        return {row[0] for row in json.loads(review.read_bytes())["rows"]}
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            path = urlsplit(self.path).path
-            if path == "/api/events":
-                try:
-                    events = read_events(events_path)
-                except (OSError, ValueError) as error:
-                    self.reply(
-                        HTTPStatus.INTERNAL_SERVER_ERROR, "application/json", {"error": str(error)}
-                    )
-                    return
-                self.reply(HTTPStatus.OK, "application/json", {"events": events})
-            elif path in ASSETS:
-                filename, kind = ASSETS[path]
-                self.reply(HTTPStatus.OK, kind, assets.joinpath(filename).read_bytes())
-            else:
-                self.send_error(HTTPStatus.NOT_FOUND)
+            url = urlsplit(self.path)
+            try:
+                if url.path == "/api/events":
+                    cursor = parse_qs(url.query).get("cursor", [""])[0]
+                    page = event_page(events_path, cursor)
+                    page["review"] = str(review.stat().st_mtime_ns) if review.exists() else ""
+                    self.reply(200, "application/json", page)
+                elif url.path == "/api/review" and review.exists():
+                    self.reply(200, "application/json", review.read_bytes())
+                elif match := re.fullmatch(r"/video/([a-zA-Z0-9_-]+)\.mp4", url.path):
+                    self.video(match[1])
+                elif url.path in ASSETS:
+                    filename, kind = ASSETS[url.path]
+                    self.reply(200, kind, assets.joinpath(filename).read_bytes())
+                else:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                self.reply(500, "application/json", {"error": str(error)})
 
-        def reply(self, status: HTTPStatus, kind: str, payload: bytes | dict) -> None:
+        def video(self, source):
+            if (
+                not videos
+                or not review.exists()
+                or source not in sources(review.stat().st_mtime_ns)
+            ):
+                return self.send_error(404)
+            path = (videos / f"{source}.mp4").resolve()
+            if path.parent != videos or not path.is_file():
+                return self.send_error(404)
+            size = path.stat().st_size
+            header = self.headers.get("Range")
+            try:
+                start, end = byte_range(header, size)
+                if not 0 <= start <= end < size:
+                    raise ValueError("Out of range")
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206 if header else 200)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            if header:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            remaining = end - start + 1
+            self.send_header("Content-Length", str(remaining))
+            self.end_headers()
+            with path.open("rb") as handle:
+                handle.seek(start)
+                while remaining:
+                    chunk = handle.read(min(remaining, 128 * 1024))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+
+        def reply(self, status: int, kind: str, payload: bytes | dict) -> None:
             body = json.dumps(payload).encode("utf-8") if isinstance(payload, dict) else payload
             self.send_response(status)
             self.send_header("Content-Type", f"{kind}; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+            )
             self.end_headers()
             self.wfile.write(body)
 
         def log_message(self, format: str, *args) -> None:
-            # Polling requests should not crowd out the startup URL.
             return
 
     return DashboardHandler
 
 
 def serve(args) -> None:
+    handler = request_handler(args.events, args.data, args.review)
     try:
-        with ThreadingHTTPServer(("127.0.0.1", args.port), request_handler(args.events)) as server:
+        with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
             print(f"Training dashboard · http://127.0.0.1:{server.server_port}", flush=True)
             print(f"Reading events from {args.events}", flush=True)
             server.serve_forever()

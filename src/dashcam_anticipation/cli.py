@@ -237,6 +237,9 @@ def main() -> None:
         action="store_true",
         help="Report development metrics at a fixed 0.5 and at matched 80%% early recall",
     )
+    command.add_argument(
+        "--dashboard-data", type=Path, help="Export the development review dataset"
+    )
     command.set_defaults(run=compare)
 
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
@@ -250,6 +253,8 @@ def main() -> None:
     command = subparsers.add_parser("dashboard", help="Serve the local training dashboard")
     command.add_argument("--events", type=Path, default=Path("runs/training.jsonl"))
     command.add_argument("--port", type=int, default=8765)
+    command.add_argument("--data", type=Path, default=Path("data/nexar"))
+    command.add_argument("--review", type=Path, help="Defaults to review.json beside the event log")
     command.set_defaults(run=serve)
 
     for name in (

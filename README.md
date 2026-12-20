@@ -2,7 +2,7 @@
 
 Predict whether a road-facing dashcam clip is approaching a collision or near miss using frames available before the event. The project evaluates models on recorded footage and produces a timestamped risk-score timeline for offline review.
 
-The benchmark compares three CPU baselines, three ResNet-18 heads and four DINOv2 classifiers. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
+The benchmark compares three CPU baselines, three ResNet-18 heads and six DINOv2 variants. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
 
 ## Setup
 
@@ -24,9 +24,14 @@ Start the dashboard in one terminal and open [localhost:8765](http://127.0.0.1:8
 uv run --locked dashcam dashboard
 ```
 
-Run the training commands below in a second terminal. Each command appends progress to `runs/training.jsonl`. The dashboard reads updates about every 1.5 seconds. Use the **Run** selector to inspect earlier commands, **Model** to switch loss curves, and **View** to switch between fold scores and averages. CPU logistic regression reports fit completion and validation scores. The neural benchmark also reports batch progress and epoch loss. Validation AP is recorded after each model finishes training on its fold.
+Run the commands below in a second terminal with `--events runs/training.jsonl`. The dashboard reads new events about once a second. It follows the latest active run. Choose a stage or a run to inspect its history. **Replay training** plays recorded measurements and sample clips without starting another fit. **Back to live** returns to the current feed.
 
-Use `--events runs/another-experiment.jsonl` on both the dashboard and the commands to keep an experiment in a separate log.
+- **Learning curves** shows training and validation loss per epoch, sampled batch loss, AP by lead time, and encoding speed. Select a model and fold, then hover or use the left and right arrows for values. A timestamp identifies charts from another recorded run. Neural development runs log validation results after every epoch. The final test command skips those intermediate evaluations.
+- **Clip review** loops local footage leading up to the selected cutoff. During supported training runs this pane follows a sampled source. Use **Review validation clips** to browse predictions instead. The preview includes up to 3.5 seconds of context. The score belongs to the cutoff, not every frame in the preview.
+- **Validation explorer** needs a completed development comparison exported with `--operating-points --dashboard-data runs/review.json`. Select a model and lead time. Drag the cutoff to recompute counts, accuracy, precision, recall, F1 and false-positive rate. Click any outcome to inspect those clips. The default is the model's pooled 80% early-recall cutoff. The slider affects only the browser. AP is the mean of per-fold APs and is independent of the slider.
+- **Model comparison** ranks the exported development models when the feed is idle. During training or when a run is pinned it shows the selected run's results. The activity log includes optional batch details.
+
+The server listens on loopback and serves videos only for IDs in the development review export. Use `--data` to change the Nexar folder, `--review` to choose a review export and `--events` to choose a telemetry log. By default the server looks for `review.json` beside the log. The review export contains source IDs, scores and labels. Keep it local with the recordings.
 
 ## Run the baseline
 
@@ -58,7 +63,7 @@ Use the split manifest and the CPU and ResNet predictions from the steps above. 
 ```sh
 uv run --locked --extra neural dashcam encode-dino --data data/nexar --splits runs/folds.json --holdout 4 --output runs/dino.npz --device mps --events runs/training.jsonl
 uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz --splits runs/folds.json --holdout 4 --refit dino_ensemble --output runs/dino-dev --events runs/training.jsonl
-uv run --locked --extra neural dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv runs/dino-dev/predictions.csv --operating-points --output runs/comparison-v2.json --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv runs/dino-dev/predictions.csv --operating-points --output runs/comparison-v2.json --dashboard-data runs/review.json --events runs/training.jsonl
 ```
 
 The comparison includes a fixed 0.5 cutoff and a diagnostic cutoff chosen on pooled development scores at 80% early recall. For thresholds fitted separately inside each training split, read `runs/dino-dev/inner-calibration.json`. Fold 4 was used for the first ResNet test. Keep it excluded and use fresh labeled footage for an independent evaluation of the new model.
@@ -68,6 +73,16 @@ Replay a new recording using the model fitted on all development videos. For an 
 ```sh
 uv run --locked --extra neural dashcam replay --video path/to/dashcam.mp4 \
   --model runs/dino-dev/development-dino_ensemble.joblib --device mps --output runs/dino-replay.json
+```
+
+## Compare negative sampling strategies
+
+Use the same development folds. The first command caches four extra windows per normal video. The second compares fixed sampling with mining the two highest-scoring windows from each training source. The last command refreshes the explorer with all 12 variants.
+
+```sh
+uv run --locked --extra neural dashcam encode-dino --negatives --data data/nexar --splits runs/folds.json --holdout 4 --output runs/negative-windows.npz --device mps --events runs/training.jsonl
+uv run --locked --extra neural dashcam benchmark-dino --features runs/dino.npz --extra-negatives runs/negative-windows.npz --splits runs/folds.json --holdout 4 --output runs/mining-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/baseline/predictions.csv runs/neural/predictions.csv runs/dino-dev/predictions.csv runs/mining-dev/predictions.csv --operating-points --output runs/comparison-v3.json --dashboard-data runs/review.json --events runs/training.jsonl
 ```
 
 ## Replay a CPU baseline

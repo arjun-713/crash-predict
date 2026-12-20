@@ -151,6 +151,34 @@ def classification_metrics(targets, horizons, scores, threshold):
     return metrics
 
 
+def write_review(path, split, keys, cohorts, report):
+    """Publish only development rows with scores aligned by source and cutoff."""
+    folds, holdout = split
+    expected = {(key, h) for key, fold in folds.items() if fold != holdout for h in HORIZONS_MS}
+    if holdout is None or len(keys) != len(expected) or {(k[1], k[2]) for k in keys} != expected:
+        raise ValueError("Dashboard review requires all development folds and no test records")
+    rows = []
+    for fold, source, horizon, end, target in keys:
+        if fold != folds[source] or target not in (0, 1):
+            raise ValueError("Review rows do not match the split manifest")
+        rows.append([source, fold, horizon, end, target])
+    models = []
+    for item in report:
+        scores = cohorts[item["mode"]]
+        models.append({**item, "scores": [scores[key] for key in keys]})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(
+            {"rows": rows, "models": models, "holdout": holdout},
+            separators=(",", ":"),
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
 def compare(args) -> None:
     cohorts = {}
     reference_split = None
@@ -220,6 +248,10 @@ def compare(args) -> None:
         report.append(result)
 
     report.sort(key=lambda row: (-row["mean_ap"], -row["ap_1500ms"], row["mode"]))
+    if getattr(args, "dashboard_data", None):
+        if not args.operating_points:
+            raise ValueError("Use --operating-points when exporting dashboard data")
+        write_review(args.dashboard_data, reference_split, keys, cohorts, report)
     write_json(args.output, {"held_out_sources": len({key[1] for key in keys}), "methods": report})
     args.events.emit(
         "summary",

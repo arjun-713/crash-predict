@@ -1,367 +1,582 @@
 "use strict";
 
-const stages = [
-  ["prepare", "Split dataset"],
-  ["extract", "CPU features"],
-  ["encode", "GPU embeddings"],
-  ["benchmark", "CPU models"],
-  ["benchmark-neural", "Neural models"],
-  ["encode-dino", "DINOv2 frames"],
-  ["benchmark-dino", "DINOv2 models"],
-  ["compare", "Compare models"],
-];
-const methods = {
+const $ = (key) => document.getElementById(key);
+const stages = {
+  prepare: "Dataset",
+  extract: "RGB + flow",
+  encode: "ResNet frames",
+  benchmark: "Baselines",
+  "benchmark-neural": "Neural heads",
+  "encode-dino": "DINOv2 frames",
+  "benchmark-dino": "DINOv2 models",
+  compare: "Compare",
+};
+const labels = {
   rgb: "RGB",
   flow: "Optical flow",
   rgb_flow: "RGB + flow",
-  resnet_last: "ResNet · last frame",
-  resnet_mean: "ResNet · mean pool",
+  resnet_mean: "ResNet · mean",
+  resnet_last: "ResNet · last",
   resnet_gru: "ResNet · GRU",
   dino_spatial: "DINOv2 · spatial",
   dino_motion: "DINOv2 · motion",
   dino_fusion: "DINOv2 · fusion",
   dino_ensemble: "DINOv2 · ensemble",
+  dino_diverse: "DINOv2 · diverse",
+  dino_hard: "DINOv2 · hard negatives",
 };
-const metricKeys = ["ap_500ms", "ap_1000ms", "ap_1500ms", "mean_ap"];
-const terminalStates = { complete: "Done", error: "Failed", interrupted: "Interrupted" };
-const id = (name) => document.getElementById(name);
-const formatNumber = new Intl.NumberFormat();
-let events = [];
-let selectedRun = "";
-let activeSeries = [];
-let selectedSeries = "";
-let selectedFold = "";
-
-function element(tag, value, className) {
-  const node = document.createElement(tag);
-  if (value !== undefined) node.textContent = value;
-  if (className) node.className = className;
-  return node;
-}
-
-function labelFor(stage) {
-  return stages.find(([key]) => key === stage)?.[1] ?? stage;
-}
-
-function methodFor(model) {
-  return methods[model] ?? model;
-}
-
-function timeLabel(timestamp) {
-  return new Date(timestamp).toLocaleTimeString([], { hour12: false });
-}
-
-function displayDuration(seconds) {
-  const whole = Math.floor(seconds);
-  return whole < 60 ? `${whole}s` : `${Math.floor(whole / 60)}m ${whole % 60}s`;
-}
-
-function option(select, value, label) {
-  const item = element("option", label);
-  item.value = value;
-  select.append(item);
-}
-
-const stageButtons = new Map(stages.map(([key, label]) => {
-  const button = element("button", undefined, "stage");
-  button.type = "button";
-  button.disabled = true;
-  button.setAttribute("aria-pressed", "false");
-  button.append(element("span", label, "stage-title"), element("span", "Waiting", "stage-state"));
-  id("stages").append(button);
-  return [key, button];
-}));
-
-function groupRuns() {
-  const runs = new Map();
-  for (const event of events) {
-    if (!runs.has(event.run_id)) runs.set(event.run_id, []);
-    runs.get(event.run_id).push(event);
+const statusNames = { complete: "Completed", interrupted: "Interrupted", error: "Failed" };
+const modelName = (mode) => labels[mode] || mode;
+const fmt = (n) => n.toLocaleString("en-US");
+const pct = (n) => (100 * n).toFixed(1) + "%";
+const timeOf = (stamp) => new Date(stamp).toLocaleTimeString([], { hour12: false });
+const duration = (s) => (s < 60 ? s.toFixed(1) + "s" : Math.floor(s / 60) + "m " + Math.floor(s % 60) + "s");
+const palette = ["#185eb7", "#ad4726", "#08755f"];
+const node = (tag, text, cls) => {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+};
+function options(el, entries, selected) {
+  const key = JSON.stringify(entries);
+  if (el.dataset.options !== key) {
+    el.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
+    el.dataset.options = key;
   }
-  return runs;
+  el.value = selected;
+}
+function plotContext(canvas) {
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    scale = devicePixelRatio || 1;
+  canvas.width = w * scale;
+  canvas.height = h * scale;
+  const c = canvas.getContext("2d");
+  c.scale(scale, scale);
+  c.font = "12px -apple-system, sans-serif";
+  return { c, w, h };
 }
 
-function updateRunControls(runs, viewed) {
-  const runSelect = id("run");
-  const runIds = [...runs.keys()];
-  if (runSelect.options.length !== runIds.length + 1 ||
-      runIds.some((key, index) => runSelect.options[index + 1]?.value !== key)) {
-    runSelect.replaceChildren();
-    option(runSelect, "", "Follow latest");
-    for (const [key, history] of runs) {
-      option(runSelect, key, `${labelFor(history[0].stage)} · ${timeLabel(history[0].timestamp)}`);
+const runs = new Map();
+let cursor = "",
+  reviewVersion = "",
+  pinned = "",
+  replay = null,
+  shown = [];
+let chartMode = "",
+  seriesKey = "",
+  graph,
+  hover = -1;
+function latest() {
+  const all = [...runs.values()];
+  return (
+    all.findLast(
+      (r) => !statusNames[r.at(-1).kind] && Date.now() - Date.parse(r.at(-1).timestamp) < 120000,
+    ) ||
+    all.at(-1) ||
+    []
+  );
+}
+function replayTarget() {
+  const r = current();
+  if (!statusNames[r.at(-1)?.kind]) return null;
+  if (r.at(-1).elapsed_s >= 1) return r;
+  return [...runs.values()].findLast(
+    (run) =>
+      run[0].stage === "benchmark-neural" &&
+      run.at(-1).kind === "complete" &&
+      run.some((e) => e.validation_ap),
+  );
+}
+const current = () => runs.get(pinned) || latest();
+const training = (run) => run.findLast((e) => e.kind === "model");
+const recent = (run, kind) => run.findLast((e) => e.kind === kind);
+function runName(run) {
+  const first = run[0];
+  return (
+    (first.output?.split("/").at(-1) || stages[first.stage] || first.stage) +
+    " · " +
+    new Date(first.timestamp).toLocaleDateString([], { month: "short", day: "numeric" }) +
+    " " +
+    timeOf(first.timestamp)
+  );
+}
+function chooseRun(id) {
+  pinned = id;
+  replay = null;
+  chartMode = seriesKey = "";
+  hover = -1;
+  render();
+}
+$("run").onchange = (e) => chooseRun(e.target.value);
+$("follow").onclick = () => chooseRun("");
+$("replay").onclick = () => {
+  if (replay) {
+    if (replay.paused) replay.started += performance.now() - replay.paused;
+    replay.paused = replay.paused ? 0 : performance.now();
+  } else {
+    const target = replayTarget();
+    if (!target) return;
+    pinned = target[0].run_id;
+    manual = false;
+    lastSampleAt = -Infinity;
+    const start =
+      target.find((e) => e.kind === "batch" || e.kind === "progress" || e.kind === "model")?.elapsed_s || 0;
+    const rate = Math.max(1, (target.at(-1).elapsed_s - start) / 35);
+    replay = { started: performance.now() - (start * 1000) / rate, paused: 0, rate };
+    chartMode = seriesKey = "";
+  }
+  render();
+};
+setInterval(() => {
+  if (replay && !replay.paused) render();
+}, 180);
+for (const [stage, name] of Object.entries(stages)) {
+  const btn = node("button", name, "stage");
+  btn.id = "stage-" + stage;
+  $("stages").append(btn);
+}
+function showProgress(run) {
+  const last = run.at(-1),
+    status = statusNames[last?.kind];
+  const cfg = recent(run, "configure"),
+    task = training(run);
+  const progress = run.findLast(
+    (e) => e.current !== undefined && (!task || (e.model === task.model && e.fold === task.fold)),
+  );
+  const finished = run.filter((e) => e.kind === "metrics").length;
+  const details = [];
+  let fraction = 0;
+  if (cfg) {
+    details.push(finished + " / " + cfg.total_models + " evaluations");
+    let within = 0;
+    if (
+      progress?.kind === "batch" &&
+      !run.some((e) => e.kind === "metrics" && e.fold === task.fold && e.model === task.model)
+    ) {
+      within = (progress.epoch - 1 + progress.current / progress.total) / progress.epochs;
+      details.push(
+        "Epoch " + progress.epoch + "/" + progress.epochs,
+        "Batch " + progress.current + "/" + progress.total,
+      );
+      if (progress.loss != null) details.push("Batch loss " + progress.loss.toFixed(3));
     }
+    fraction = (finished + within) / cfg.total_models;
+  } else if (progress?.total) {
+    fraction = progress.current / progress.total;
+    details.push(fmt(progress.current) + " / " + fmt(progress.total) + " " + progress.unit);
+    if (progress.elapsed_s) details.push((progress.current / progress.elapsed_s).toFixed(1) + " / sec");
   }
-  runSelect.disabled = runs.size === 0;
-  runSelect.value = selectedRun;
+  if (last?.kind === "complete") fraction = 1;
+  if (task)
+    details.push(
+      fmt(task.train_windows) + " training windows",
+      fmt(task.val_windows) + " validation windows",
+    );
+  const threshold = recent(run, "threshold");
+  if (threshold && !status)
+    details.push(
+      "Last fold · " +
+        pct(threshold.classification.recall) +
+        " recall · " +
+        threshold.classification.fp +
+        " false alarms",
+    );
+  const device = run.findLast((e) => e.device)?.device;
+  if (device) details.push(device.toUpperCase());
+  const summary = recent(run, "summary");
+  if (summary?.sources)
+    details.push(fmt(summary.sources) + " videos", Object.keys(summary.results).length + " models");
+  if (last?.kind === "error") details.unshift(last.message);
+  const age = (Date.now() - Date.parse(last?.timestamp)) / 1000;
+  const stale = age > 120 && !status && !replay;
+  $("state").textContent = replay
+    ? replay.paused
+      ? "Replay paused"
+      : "Replay · " + replay.rate.toFixed(1) + "×"
+    : status || (!last ? "Idle" : stale ? "No recent events" : "Running");
+  $("state").dataset.kind = replay ? "replay" : last?.kind || "";
+  $("activity-title").textContent =
+    task && !status
+      ? modelName(task.model) + " · Fold " + task.fold
+      : last
+        ? recent(run, "progress")?.message ||
+          (last.stage === "compare" ? "Model comparison" : stages[last.stage]) ||
+          last.stage
+        : "Waiting for a run";
+  $("elapsed").textContent = last ? duration(last.elapsed_s) + " elapsed" : "";
+  $("activity-detail").textContent =
+    details.join("  ·  ") || last?.message || "Start a training command with --events runs/training.jsonl";
+  $("progress").value = fraction;
+  const left = replay
+    ? (current().at(-1).elapsed_s - last.elapsed_s) / replay.rate
+    : !status && !stale && fraction >= 0.05 && fraction < 1
+      ? (last.elapsed_s * (1 - fraction)) / fraction
+      : 0;
+  $("eta").textContent = fraction
+    ? pct(fraction) + (left > 0 ? " · " + (replay ? "" : "~") + duration(left) + " left" : "")
+    : "";
+  $("follow").hidden = !pinned;
+  const target = replayTarget();
+  $("replay").textContent = replay
+    ? replay.paused
+      ? "Resume"
+      : "Pause"
+    : target && target !== current()
+      ? "Replay training"
+      : "Replay run";
+  $("replay").disabled = !target;
+  const all = [...runs.values()];
+  options(
+    $("run"),
+    [
+      ["", "Follow latest run"],
+      ...all
+        .slice()
+        .reverse()
+        .map((r) => [r[0].run_id, runName(r)]),
+    ],
+    pinned,
+  );
+  for (const stage of Object.keys(stages)) {
+    const match = all.findLast((r) => r[0].stage === stage);
+    const b = $("stage-" + stage);
+    b.disabled = !match;
+    b.dataset.kind = match ? (statusNames[match.at(-1).kind] ? match.at(-1).kind : "running") : "";
+    b.setAttribute("aria-pressed", String(last?.stage === stage));
+    b.title = match ? runName(match) : "No run yet";
+    b.onclick = () => chooseRun(match[0].run_id);
+  }
+}
+function showLog() {
+  const events = shown.filter((e) => $("batches").checked || e.kind !== "batch");
+  $("event-count").textContent = fmt(events.length) + " events";
+  $("event-log").replaceChildren(
+    ...events
+      .slice(-120)
+      .reverse()
+      .map((e) => {
+        const line = node("li"),
+          parts = [];
+        if (e.model) parts.push(modelName(e.model), "Fold " + e.fold);
+        if (e.current != null) parts.push(fmt(e.current) + "/" + fmt(e.total) + " " + e.unit);
+        if (e.epoch) parts.push("Epoch " + e.epoch);
+        if (e.source) parts.push("#" + e.source);
+        if (e.loss != null) parts.push("Loss " + e.loss.toFixed(4));
+        if (e.validation_loss != null) parts.push("Validation " + e.validation_loss.toFixed(4));
+        if (e.metrics || e.validation_ap)
+          parts.push("Mean AP " + (e.metrics || e.validation_ap).mean_ap.toFixed(4));
+        if (e.train_windows)
+          parts.push(fmt(e.train_windows) + " train · " + fmt(e.val_windows) + " validation");
+        if (e.selected) parts.push(fmt(e.selected) + " of " + fmt(e.candidates) + " windows");
+        if (e.classification)
+          parts.push(pct(e.classification.recall) + " recall", e.classification.fp + " false alarms");
+        if (e.device) parts.push(e.device.toUpperCase());
+        if (e.output) parts.push(e.output);
+        line.append(
+          node("time", timeOf(e.timestamp)),
+          node("strong", e.message),
+          node("span", parts.join(" · ")),
+        );
+        return line;
+      }),
+  );
+}
+$("batches").onchange = showLog;
 
-  for (const [stage, button] of stageButtons) {
-    const latest = [...runs.values()].findLast((run) => run[0].stage === stage);
-    const last = latest?.at(-1);
-    const state = last ? (terminalStates[last.kind] ?? "Running") : "Waiting";
-    button.disabled = !last;
-    button.dataset.state = state;
-    button.setAttribute("aria-pressed", String(viewed[0]?.stage === stage));
-    button.lastElementChild.textContent = state;
-    button.onclick = () => {
-      selectedRun = last.run_id;
-      selectedSeries = selectedFold = "";
-      render();
+function chartData(run) {
+  const history = [...runs.values()]
+    .slice(0, [...runs.keys()].indexOf(run[0]?.run_id))
+    .filter((r) => !r.some((e) => e.kind === "configure" && e.reserved_fold === null));
+  const previous = [...history, run];
+  const losses = previous.findLast((r) =>
+    r.some((e) => e.kind === "epoch" || (e.kind === "batch" && e.loss != null)),
+  );
+  const speed = previous.findLast((r) => r.some((e) => e.kind === "progress" && e.total && e.current));
+  const ap = previous.findLast((r) => r.some((e) => e.kind === "metrics" || e.validation_ap));
+  const batch = previous.findLast((r) => r.some((e) => e.kind === "batch" && e.loss != null));
+  const sources = { loss: losses, ap, speed, batch };
+  const mode =
+    chartMode ||
+    (run === speed
+      ? "speed"
+      : run === batch &&
+          !statusNames[run.at(-1)?.kind] &&
+          run.filter(
+            (e) => e.kind === "epoch" && e.fold === training(run)?.fold && e.model === training(run)?.model,
+          ).length < 2
+        ? "batch"
+        : run === ap && run !== losses
+          ? "ap"
+          : losses
+            ? "loss"
+            : ap
+              ? "ap"
+              : "speed");
+  const source = sources[mode];
+  for (const b of $("tabs").children) {
+    b.disabled = !sources[b.dataset.chart];
+    b.setAttribute("aria-pressed", String(mode === b.dataset.chart));
+    b.onclick = () => {
+      chartMode = b.dataset.chart;
+      seriesKey = "";
+      hover = -1;
+      chartData(shown);
     };
   }
-}
-
-function showActivity(run) {
-  const last = run.at(-1);
-  const state = last ? (terminalStates[last.kind] ?? "Running") : "Waiting";
-  id("state").textContent = state;
-  id("state").dataset.state = state;
-  if (!last) {
-    id("activity-title").textContent = "Waiting for a run";
-    id("elapsed").textContent = "";
-    id("activity-detail").replaceChildren("Start a benchmark command with ",
-      element("code", "--events runs/training.jsonl"), ".");
-    id("progress").hidden = true;
-    return;
+  $("chart-title").textContent = {
+    loss: "Learning curves",
+    ap: "Average precision",
+    speed: "Throughput",
+    batch: "Batch loss",
+  }[mode];
+  $("chart-context").textContent = !source
+    ? ""
+    : source === run
+      ? "Selected run"
+      : "Recorded · " + timeOf(source[0].timestamp);
+  const groups = new Map();
+  const epochAP = mode === "ap" && source?.some((e) => e.validation_ap);
+  for (const e of source || []) {
+    if (
+      mode === "batch"
+        ? e.kind !== "batch" || e.loss == null
+        : mode === "loss"
+          ? e.kind !== "epoch"
+          : mode === "speed"
+            ? e.kind !== "progress" || !e.current
+            : epochAP
+              ? !e.validation_ap
+              : e.kind !== "metrics"
+    )
+      continue;
+    const key =
+      mode === "speed"
+        ? e.message
+        : modelName(e.model) + (mode === "loss" || mode === "batch" || epochAP ? " · Fold " + e.fold : "");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
   }
-
-  const task = run.findLast((event) => event.kind === "model");
-  const progress = run.findLast((event) => event.current !== undefined &&
-    (!task || event.model === task.model && event.fold === task.fold));
-  const availableProgress = progress && (last.kind === "progress" || last.kind === "batch");
-  const details = [];
-  if (last.model !== undefined || (task && state === "Running")) {
-    details.push(methodFor(last.model ?? task.model), `Fold ${last.fold ?? task.fold}`);
-  }
-  if (last.epoch) details.push(`Epoch ${last.epoch} / ${last.epochs}`);
-  if (availableProgress) {
-    details.push(`${formatNumber.format(progress.current)} / ${formatNumber.format(progress.total)} ${progress.unit}`);
-    if (progress.source) details.push(`Video ${progress.source}`);
-  }
-  const config = run.find((event) => event.kind === "configure");
-  if (config) {
-    const complete = run.filter((event) => event.kind === "metrics").length;
-    details.push(`${complete} / ${config.total_models} model evaluations`);
-  }
-  const device = run.findLast((event) => event.device)?.device;
-  if (device) details.push(device.toUpperCase());
-  if (last.kind === "start" && last.output) details.push(last.output);
-  if (last.kind === "error") details.push(last.message);
-  if (last.kind === "epoch") details.push(`Loss ${last.loss.toFixed(4)}`);
-
-  id("activity-title").textContent = state === "Running" ? last.message : labelFor(last.stage);
-  id("activity-detail").textContent = details.join(" · ") || last.message;
-  id("elapsed").textContent = `${displayDuration(last.elapsed_s)} elapsed · ${timeLabel(last.timestamp)}`;
-  const bar = id("progress");
-  bar.hidden = !availableProgress && (!config || state !== "Running");
-  if (availableProgress) {
-    bar.max = progress.total;
-    bar.value = progress.current;
-    bar.setAttribute("aria-label", `Current ${progress.unit} progress`);
-  } else if (config) {
-    bar.max = config.total_models;
-    bar.value = run.filter((event) => event.kind === "metrics").length;
-    bar.setAttribute("aria-label", "Model evaluation progress");
-  }
-}
-
-function showLoss(run) {
-  const series = new Map();
-  for (const event of run) {
-    if (event.kind !== "epoch") continue;
-    const key = `${event.model}/${event.fold}`;
-    if (!series.has(key)) series.set(key, []);
-    series.get(key).push(event);
-  }
-  const select = id("model");
-  const keys = [...series.keys()];
-  if (select.options.length !== keys.length ||
-      keys.some((key, index) => select.options[index]?.value !== key)) {
-    select.replaceChildren();
-    for (const key of keys) {
-      const [{ model, fold }] = series.get(key);
-      option(select, key, `${methodFor(model)} · Fold ${fold}`);
+  const selected = groups.has(seriesKey) ? seriesKey : [...groups.keys()].at(-1);
+  options(
+    $("model"),
+    [...groups.keys()].map((k) => [k, k]),
+    selected,
+  );
+  $("model").hidden = !selected;
+  const rows = groups.get(selected) || [];
+  let lines = [],
+    xLabel = "Epoch",
+    x = [],
+    note = "";
+  if (mode === "batch") {
+    lines = [["Loss", rows.map((e) => e.loss)]];
+    x = rows.map((e) => (e.epoch - 1) * e.total + e.current);
+    xLabel = "Batch";
+    note = "Sampled training batches · Lower is better";
+  } else if (mode === "loss") {
+    lines = [["Train", rows.map((e) => e.loss)]];
+    if (rows.some((e) => e.validation_loss != null))
+      lines.push(["Validation", rows.map((e) => e.validation_loss)]);
+    x = rows.map((e) => e.epoch);
+    note = "Binary cross-entropy · Lower is better";
+    const batch = recent(source || [], "batch");
+    if (batch?.learning_rate) note += " · Learning rate " + batch.learning_rate;
+    if (rows.length > 1 && rows.at(-1).validation_loss != null) {
+      const best = rows.reduce((a, b) => (a.validation_loss < b.validation_loss ? a : b));
+      note = "Lowest validation loss " + best.validation_loss.toFixed(3) + " at epoch " + best.epoch + ".";
+      if (rows.at(-1).validation_loss > best.validation_loss && rows.at(-1).loss < best.loss)
+        note += " Training loss fell further while validation loss rose.";
     }
+  } else if (mode === "speed") {
+    lines = [
+      [
+        "Videos / sec",
+        rows.map((e, i) => {
+          const before = rows[i - 3] || { current: 0, elapsed_s: 0 };
+          return (e.current - before.current) / Math.max(0.01, e.elapsed_s - before.elapsed_s);
+        }),
+      ],
+    ];
+    x = rows.map((e) => e.current);
+    xLabel = "Videos";
+    note = "Processing speed over the last three updates";
+  } else {
+    lines = [500, 1000, 1500].map((h) => [
+      (h / 1000).toFixed(1) + " s",
+      rows.map((e) => (e.validation_ap || e.metrics)["ap_" + h + "ms"]),
+    ]);
+    x = rows.map((e) => (epochAP ? e.epoch : e.fold));
+    xLabel = epochAP ? "Epoch" : "Fold";
+    note = "Validation AP by lead time · Higher is better";
   }
-  const key = series.has(selectedSeries) ? selectedSeries : keys.at(-1);
-  select.value = key ?? "";
-  activeSeries = series.get(key) ?? [];
-  for (const name of ["model-field", "loss-chart", "loss-details"]) id(name).hidden = !activeSeries.length;
-  id("loss-empty").hidden = Boolean(activeSeries.length);
-  id("loss-values").replaceChildren(...activeSeries.map((point) =>
-    element("li", point.loss.toFixed(4))));
-  drawLoss();
+  graph = { lines, x, xLabel, mode };
+  $("chart-empty").hidden = !!x.length;
+  $("chart-note").textContent = x.length ? note : "A chart appears after the first measurement.";
+  draw();
 }
-
-function drawLoss() {
-  const canvas = id("loss-chart");
-  if (!activeSeries.length) return;
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (!width || !height) return;
-  const scale = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  const context = canvas.getContext("2d");
-  context.scale(scale, scale);
-  const left = 46, top = 14, right = width - 15, bottom = height - 26;
-  const losses = activeSeries.map((point) => point.loss);
-  const min = Math.min(...losses), max = Math.max(...losses);
-  const padding = Math.max((max - min) * .15, max * .03, .005);
-  const low = Math.max(0, min - padding);
-  const high = max + padding;
-  const epochCount = activeSeries[0].epochs;
-  const x = (epoch) => left + (right - left) * (epoch - 1) / Math.max(1, epochCount - 1);
-  const y = (loss) => bottom - (bottom - top) * (loss - low) / (high - low);
-  context.font = "11px ui-monospace, monospace";
-  context.fillStyle = "#526782";
-  context.strokeStyle = "#d7e2ed";
-  context.textAlign = "right";
-  for (let tick = 0; tick <= 4; tick++) {
-    const value = low + (high - low) * tick / 4;
-    const row = y(value);
-    context.beginPath();
-    context.moveTo(left, row);
-    context.lineTo(right, row);
-    context.stroke();
-    context.fillText(value.toFixed(3), left - 7, row + 4);
+$("model").onchange = (e) => {
+  seriesKey = e.target.value;
+  hover = -1;
+  chartData(shown);
+};
+function draw() {
+  if (!graph) return;
+  const { lines, x, xLabel, mode } = graph;
+  const { c, w, h } = plotContext($("chart"));
+  const index = hover < 0 ? x.length - 1 : Math.min(hover, x.length - 1);
+  $("legend").replaceChildren();
+  if (!x.length || !w) return;
+  const values = lines.flatMap((l) => l[1]).filter(Number.isFinite);
+  const high = Math.max(...values),
+    low = Math.min(...values),
+    pad = Math.max(0.01, (high - low) * 0.13);
+  const bottom = Math.max(0, low - pad),
+    top = high + pad;
+  const l = 47,
+    r = w - 13,
+    t = 14,
+    b = h - 30;
+  const X = (i) => l + ((r - l) * (x[i] - x[0])) / Math.max(1, x.at(-1) - x[0]);
+  const Y = (v) => b - ((b - t) * (v - bottom)) / (top - bottom);
+  c.fillStyle = "#526782";
+  c.strokeStyle = "#dce7f1";
+  c.textAlign = "right";
+  for (let i = 0; i < 5; i++) {
+    const v = bottom + ((top - bottom) * i) / 4;
+    c.beginPath();
+    c.moveTo(l, Y(v));
+    c.lineTo(r, Y(v));
+    c.stroke();
+    c.fillText(v.toFixed(mode === "speed" ? 1 : top - bottom < 0.06 ? 3 : 2), l - 9, Y(v) + 4);
   }
-  context.textAlign = "center";
-  const ticks = [...new Set([1, Math.ceil(epochCount / 2), epochCount])];
-  for (const epoch of ticks) context.fillText(String(epoch), x(epoch), height - 7);
-  context.strokeStyle = context.fillStyle = "#185eb7";
-  context.lineWidth = 2;
-  context.beginPath();
-  activeSeries.forEach((point, index) => {
-    const px = x(point.epoch), py = y(point.loss);
-    if (index === 0) context.moveTo(px, py);
-    else context.lineTo(px, py);
+  c.textAlign = "center";
+  const ticks = Math.min(x.length, Math.floor((r - l) / 40));
+  for (let i = 0; i < ticks; i++) {
+    const j = Math.round(((x.length - 1) * i) / Math.max(1, ticks - 1));
+    c.fillText(x[j], X(j), h - 8);
+  }
+  c.setLineDash([3, 4]);
+  c.strokeStyle = "#879db4";
+  c.beginPath();
+  c.moveTo(X(index), t);
+  c.lineTo(X(index), b);
+  c.stroke();
+  c.setLineDash([]);
+  $("legend").append(node("strong", xLabel + " " + x[index]));
+  lines.forEach(([name, ys], j) => {
+    c.beginPath();
+    ys.forEach((v, i) => (i ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v))));
+    c.strokeStyle = palette[j];
+    c.lineWidth = 2.5;
+    c.lineJoin = "round";
+    c.stroke();
+    if (j === 0) {
+      c.lineTo(X(x.length - 1), b);
+      c.lineTo(l, b);
+      c.closePath();
+      const fill = c.createLinearGradient(0, t, 0, b);
+      fill.addColorStop(0, "#185eb723");
+      fill.addColorStop(1, "#185eb703");
+      c.fillStyle = fill;
+      c.fill();
+    }
+    ys.forEach((v, i) => {
+      if (i !== index && ys.length > 22) return;
+      c.beginPath();
+      c.arc(X(i), Y(v), i === index ? 5 : 3, 0, Math.PI * 2);
+      c.fillStyle = palette[j];
+      c.fill();
+      c.strokeStyle = "white";
+      c.lineWidth = 1.25;
+      c.stroke();
+    });
+    $("legend").append(
+      node("span", name + " " + ys[index].toFixed(mode === "speed" ? 1 : 3), ["blue", "orange", "green"][j]),
+    );
   });
-  context.stroke();
-  for (const point of activeSeries) {
-    context.beginPath();
-    context.arc(x(point.epoch), y(point.loss), 3, 0, 2 * Math.PI);
-    context.fill();
-  }
-  const first = activeSeries[0], last = activeSeries.at(-1);
-  canvas.setAttribute("aria-label",
-    `${methodFor(first.model)}, fold ${first.fold}. Training loss ${first.loss.toFixed(4)} at epoch ${first.epoch} and ${last.loss.toFixed(4)} at epoch ${last.epoch}.`);
+  $("chart").setAttribute(
+    "aria-label",
+    $("chart-title").textContent +
+      " · " +
+      $("legend").innerText +
+      ". Use left and right arrows to inspect values.",
+  );
 }
-
-function showScores(run) {
-  const scores = new Map();
-  const summary = run.findLast((event) => event.kind === "summary");
-  if (summary) scores.set("mean", summary.results);
-  for (const event of run) {
-    if (event.kind !== "metrics") continue;
-    const key = String(event.fold);
-    if (!scores.has(key)) scores.set(key, {});
-    scores.get(key)[event.model] = event.metrics;
-  }
-  const select = id("fold");
-  const keys = [...scores.keys()];
-  if (select.options.length !== keys.length ||
-      keys.some((key, index) => select.options[index]?.value !== key)) {
-    select.replaceChildren();
-    for (const key of keys) option(select, key, key === "mean" ? "Fold averages" : `Fold ${key}`);
-  }
-  const key = scores.has(selectedFold) ? selectedFold : (summary ? "mean" : keys.at(-1));
-  select.value = key ?? "";
-  const rows = Object.entries(scores.get(key) ?? {});
-  rows.sort(([, one], [, two]) => two.mean_ap - one.mean_ap || two.ap_1500ms - one.ap_1500ms);
-  id("fold-field").hidden = keys.length < 2;
-  id("results-empty").hidden = Boolean(rows.length);
-  id("results-wrap").hidden = !rows.length;
-  id("results-body").replaceChildren(...rows.map(([model, values]) => {
-    const row = element("tr");
-    const name = element("th", methodFor(model));
-    name.scope = "row";
-    row.append(name, ...metricKeys.map((metric) => element("td", values[metric].toFixed(3))));
-    return row;
-  }));
-}
-
-function showLog(run) {
-  const milestones = run.filter((event) => event.kind !== "batch");
-  id("event-count").textContent = milestones.length ?
-    `${formatNumber.format(milestones.length)} events` : "";
-  id("log-empty").hidden = Boolean(milestones.length);
-  id("event-log").replaceChildren(...milestones.slice(-100).reverse().map((event) => {
-    const row = element("li");
-    const time = element("time", timeLabel(event.timestamp));
-    time.dateTime = event.timestamp;
-    const bits = [];
-    if (event.model) bits.push(methodFor(event.model), `fold ${event.fold}`);
-    if (event.current !== undefined) bits.push(`${event.current} / ${event.total} ${event.unit}`);
-    if (event.source) bits.push(`video ${event.source}`);
-    if (event.epoch) bits.push(`epoch ${event.epoch} / ${event.epochs}`);
-    if (event.loss !== undefined) bits.push(`loss ${event.loss.toFixed(4)}`);
-    if (event.metrics) bits.push(`mean AP ${event.metrics.mean_ap.toFixed(3)}`);
-    if (event.train_windows !== undefined) bits.push(`${event.train_windows} train · ${event.val_windows} validation windows`);
-    if (event.batch_size) bits.push(`${event.epochs} epochs · batch ${event.batch_size}`);
-    if (event.seed !== undefined) bits.push(`seed ${event.seed}`);
-    if (event.device) bits.push(event.device.toUpperCase());
-    if (event.weights) bits.push(`weights ${event.weights}`);
-    if (event.output) bits.push(event.output);
-    if (event.evaluation_folds) bits.push(`evaluation folds ${event.evaluation_folds.join(", ")}`);
-    if (event.reserved_fold !== undefined && event.reserved_fold !== null) {
-      bits.push(`reserved fold ${event.reserved_fold}`);
-    }
-    if (event.positive !== undefined) bits.push(`${event.positive} positives · ${event.folds} folds`);
-    row.append(time, element("strong", event.kind === "error" ? "Error" : event.message),
-      element("span", event.kind === "error" ? event.message : bits.join(" · ")));
-    return row;
-  }));
-}
-
+$("chart").onpointermove = (e) => {
+  if (!graph?.x.length) return;
+  const x = graph.x,
+    wanted = x[0] + ((x.at(-1) - x[0]) * (e.offsetX - 47)) / (e.target.clientWidth - 60);
+  hover = x.reduce((k, v, i) => (Math.abs(v - wanted) < Math.abs(x[k] - wanted) ? i : k), 0);
+  draw();
+};
+$("chart").onpointerleave = () => {
+  hover = -1;
+  draw();
+};
+$("chart").onkeydown = (e) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(e.key) || !graph?.x.length) return;
+  e.preventDefault();
+  hover = Math.max(
+    0,
+    Math.min(
+      graph.x.length - 1,
+      (hover < 0 ? graph.x.length - 1 : hover) + (e.key === "ArrowRight" ? 1 : -1),
+    ),
+  );
+  draw();
+};
+new ResizeObserver(draw).observe($("chart"));
 function render() {
-  const runs = groupRuns();
-  if (!runs.has(selectedRun)) selectedRun = "";
-  const viewed = runs.get(selectedRun) ?? [...runs.values()].at(-1) ?? [];
-  updateRunControls(runs, viewed);
-  showActivity(viewed);
-  showLoss(viewed);
-  showScores(viewed);
-  showLog(viewed);
+  const full = current();
+  if (replay) {
+    const sec = (((replay.paused || performance.now()) - replay.started) * replay.rate) / 1000;
+    shown = full.filter((e) => e.elapsed_s <= sec);
+    if (sec >= full.at(-1).elapsed_s) replay = null;
+  } else shown = full;
+  showProgress(shown);
+  chartData(shown);
+  showLog();
+  showTable();
+  followSample(shown, replay);
 }
-
-id("run").addEventListener("change", (event) => {
-  selectedRun = event.target.value;
-  selectedSeries = selectedFold = "";
-  render();
-});
-id("model").addEventListener("change", (event) => {
-  selectedSeries = event.target.value;
-  render();
-});
-id("fold").addEventListener("change", (event) => {
-  selectedFold = event.target.value;
-  render();
-});
-new ResizeObserver(drawLoss).observe(id("loss-chart"));
-
-let previousPayload;
 async function poll() {
-  const connection = id("connection");
   try {
-    const response = await fetch("/api/events", { cache: "no-store" });
-    const payload = await response.text();
-    if (!response.ok) throw new Error(JSON.parse(payload).error);
-    if (payload !== previousPayload) {
-      events = JSON.parse(payload).events;
-      render();
-      previousPayload = payload;
+    const response = await fetch("/api/events?cursor=" + encodeURIComponent(cursor));
+    const page = await response.json();
+    if (!response.ok) throw new Error(page.error);
+    const before = shown[0]?.run_id;
+    if (page.reset) {
+      runs.clear();
+      pinned = "";
+      replay = null;
     }
-    connection.textContent = "Live feed";
-    connection.dataset.online = "true";
-    connection.removeAttribute("title");
-  } catch (error) {
-    connection.textContent = "Feed unavailable · retrying";
-    connection.dataset.online = "false";
-    connection.title = error.message;
+    for (const e of page.events) {
+      if (!runs.has(e.run_id)) runs.set(e.run_id, []);
+      runs.get(e.run_id).push(e);
+    }
+    if (!pinned && before !== latest()[0]?.run_id) chartMode = seriesKey = "";
+    const refreshed = !cursor || page.review !== reviewVersion;
+    if (refreshed) await loadReview(page.review);
+    if (
+      !cursor ||
+      page.events.length ||
+      page.reset ||
+      refreshed ||
+      (!pinned && before !== latest()[0]?.run_id)
+    )
+      render();
+    cursor = page.cursor;
+    reviewVersion = page.review;
+    $("connection").textContent = "Feed connected";
+    $("connection").dataset.online = "true";
+  } catch (err) {
+    $("connection").textContent = "Retrying feed";
+    $("connection").dataset.online = "false";
+    $("connection").title = err.message;
+    console.error(err);
   } finally {
-    window.setTimeout(poll, 1500);
+    setTimeout(poll, 950);
   }
 }
-render();
-poll();

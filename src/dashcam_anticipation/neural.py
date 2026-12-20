@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from torchvision.models import ResNet18_Weights, resnet18
 
 from .data import read_recordings
-from .evaluation import benchmark_cache
+from .evaluation import benchmark_cache, horizon_metrics
 from .video import recording_windows
 
 HEADS = ("resnet_last", "resnet_mean", "resnet_gru")
@@ -133,9 +133,13 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
         )
         embeddings = torch.from_numpy(cache["embeddings"])
         labels = torch.from_numpy(targets.astype(np.float32))
+        horizons = cache["horizons"]
+        ids, endpoints = cache["ids"], cache["endpoints"]
 
         def score(fold, train, validation):
-            train_set = TensorDataset(embeddings[train], labels[train])
+            train_set = TensorDataset(
+                embeddings[train], labels[train], torch.from_numpy(np.flatnonzero(train))
+            )
             evaluation_data = embeddings[validation]
             for mode in modes:
                 args.events.emit(
@@ -164,7 +168,7 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
                 model.train()
                 for epoch in range(1, args.epochs + 1):
                     epoch_loss = torch.zeros((), device=device) if args.events.enabled else None
-                    for step, (features, target) in enumerate(batches, start=1):
+                    for step, (features, target, indices) in enumerate(batches, start=1):
                         optimizer.zero_grad()
                         loss = loss_fn(model(features.to(device)), target.to(device))
                         loss.backward()
@@ -182,11 +186,36 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
                                     current=step,
                                     total=len(batches),
                                     unit="batches",
+                                    loss=float(loss.detach().item()),
+                                    source=str(ids[indices[0].item()]),
+                                    endpoint_s=float(endpoints[indices[0].item()]),
+                                    target=int(target[0].item()),
+                                    learning_rate=optimizer.param_groups[0]["lr"],
                                 )
                     if epoch_loss is not None:
                         mean_loss = epoch_loss.item() / len(train_set)
                         if not np.isfinite(mean_loss):
                             raise ValueError(f"{mode}: non-finite training loss on fold {fold}")
+                        validation_stats = {}
+                        # Never inspect a final test fold between optimization steps.
+                        if args.holdout is not None:
+                            model.eval()
+                            with torch.inference_mode():
+                                logits = torch.cat(
+                                    [
+                                        model(batch.to(device)).cpu()
+                                        for batch in evaluation_data.split(args.batch_size)
+                                    ]
+                                )
+                                validation_stats = {
+                                    "validation_loss": loss_fn(logits, labels[validation]).item(),
+                                    "validation_ap": horizon_metrics(
+                                        targets[validation],
+                                        horizons[validation],
+                                        logits.sigmoid().numpy(),
+                                    ),
+                                }
+                            model.train()
                         args.events.emit(
                             "epoch",
                             "Epoch completed",
@@ -195,6 +224,7 @@ def train_and_evaluate(args: argparse.Namespace) -> None:
                             epoch=epoch,
                             epochs=args.epochs,
                             loss=mean_loss,
+                            **validation_stats,
                         )
                 args.events.emit(
                     "activity", "Scoring the validation windows", model=mode, fold=fold

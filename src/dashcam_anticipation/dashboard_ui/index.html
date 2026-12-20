@@ -1,76 +1,205 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dashcam training monitor</title>
-  <link rel="stylesheet" href="/dashboard.css">
-  <script src="/dashboard.js" defer></script>
-</head>
-<body>
-  <header class="masthead">
-    <div class="shell masthead-inner">
-      <div>
-        <h1>Dashcam training monitor</h1>
-        <p>Collision anticipation · Nexar benchmark</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dashcam · Training monitor</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script src="/dashboard.js" defer></script>
+    <script src="/review.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell mast">
+        <svg
+          width="34"
+          height="34"
+          viewBox="0 0 36 36"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.3"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M3 12V7Q3 4 6 4H13M23 4H30Q33 4 33 7V12M33 24V29Q33 32 30 32H23M13 32H6Q3 32 3 29V24" />
+          <path stroke="#76dfbf" d="M8 26L14 10M28 26L22 10M18 25V21M18 16V14" />
+        </svg>
+        <h1>Dashcam <span>Training monitor</span></h1>
+        <nav>
+          <a href="#training">Training</a><a href="#validation">Validation</a><a href="#activity">Activity</a>
+        </nav>
+        <div id="connection" role="status">Connecting</div>
       </div>
-      <p id="connection" class="connection" role="status">Connecting</p>
-    </div>
-  </header>
-  <main class="shell">
-    <section class="pipeline" aria-labelledby="pipeline-heading">
-      <div class="section-top">
-        <h2 id="pipeline-heading">Pipeline</h2>
-        <label class="field">Run <select id="run" disabled><option value="">Follow latest</option></select></label>
-      </div>
-      <div id="stages" class="stage-list" aria-label="Pipeline stages"></div>
-      <div class="current" aria-live="polite">
-        <div class="current-heading">
-          <span id="state" class="state">Waiting</span>
-          <h3 id="activity-title">Waiting for a run</h3>
-          <span id="elapsed" class="elapsed"></span>
+    </header>
+    <main class="shell">
+      <section id="training" aria-label="Training progress">
+        <div class="toolbar">
+          <div>
+            <h2>Collision anticipation</h2>
+            <p id="dataset">Nexar benchmark</p>
+          </div>
+          <div class="controls">
+            <select aria-label="Run history" id="run">
+              <option value="">Follow latest run</option>
+            </select>
+            <button id="replay" disabled>Replay run</button>
+            <button id="follow" hidden>Back to live</button>
+          </div>
         </div>
-        <p id="activity-detail">Start a benchmark command with <code>--events runs/training.jsonl</code>.</p>
-        <progress id="progress" max="1" hidden aria-label="Current task progress"></progress>
-      </div>
-    </section>
-
-    <div class="analysis-grid">
-      <section class="panel" aria-labelledby="loss-heading">
-        <div class="section-top">
-          <div><h2 id="loss-heading">Training loss</h2><p>Binary cross-entropy per epoch</p></div>
-          <label class="field" id="model-field" hidden>Model <select id="model"></select></label>
+        <div class="panel progress-panel">
+          <div class="row">
+            <strong id="activity-title">Waiting for a run</strong><span id="state">Idle</span
+            ><span id="elapsed"></span>
+          </div>
+          <progress id="progress" max="1" value="0" aria-label="Run progress"></progress>
+          <div class="row">
+            <p id="activity-detail">Start a command with --events runs/training.jsonl</p>
+            <span id="eta"></span>
+          </div>
+          <div id="stages" aria-label="Latest run by stage"></div>
         </div>
-        <div class="chart-body">
-          <div class="empty" id="loss-empty">Epoch loss appears when a neural model trains.</div>
-          <canvas id="loss-chart" role="img" aria-label="Training loss by epoch" hidden></canvas>
-        </div>
-        <details id="loss-details" hidden>
-          <summary>Epoch values</summary>
-          <ol id="loss-values"></ol>
-        </details>
       </section>
-
-      <section class="panel results" aria-labelledby="results-heading">
-        <div class="section-top">
-          <div><h2 id="results-heading">Validation scores</h2><p>Average precision by seconds before impact</p></div>
-          <label class="field" id="fold-field" hidden>View <select id="fold"></select></label>
+      <div class="pair">
+        <section class="panel chart-panel">
+          <div class="row heading">
+            <h3 id="chart-title">Learning curves</h3>
+            <div id="tabs" class="tabs" aria-label="Chart metric">
+              <button data-chart="loss">Loss</button><button data-chart="batch">Batch</button
+              ><button data-chart="ap">AP</button><button data-chart="speed">Speed</button>
+            </div>
+          </div>
+          <div class="row chart-controls">
+            <select id="model" aria-label="Chart series"></select
+            ><span id="chart-context"></span>
+          </div>
+          <div class="plot">
+            <canvas id="chart" role="img" aria-label="Run chart" tabindex="0"></canvas>
+            <p id="chart-empty" class="empty" hidden>Waiting for measurements.</p>
+          </div>
+          <div id="legend"></div>
+          <p id="chart-note"></p>
+        </section>
+        <section id="footage" class="panel">
+          <div class="row heading">
+            <h3 id="clip-title">Clip review</h3>
+            <div class="controls">
+              <select id="filter" aria-label="Clip outcome">
+                <option value="all">All examples</option>
+                <option value="tp">Events caught</option>
+                <option value="fp">False alarms</option>
+                <option value="fn">Missed events</option>
+                <option value="tn">Correctly clear</option>
+              </select>
+              <button id="prev" aria-label="Previous video">
+                <svg viewBox="0 0 20 20"><path d="m12 5-5 5 5 5" /></svg>
+              </button>
+              <button id="next" aria-label="Next video">
+                <svg viewBox="0 0 20 20"><path d="m8 5 5 5-5 5" /></svg>
+              </button>
+            </div>
+          </div>
+          <div id="screen">
+            <video id="video" muted playsinline preload="metadata" aria-label="Local dashcam example"></video>
+            <div class="overlay"><span id="clip-id"></span><span id="clip-outcome"></span></div>
+            <p id="video-empty">Load development predictions to review examples.</p>
+            <div id="transport" hidden>
+              <button id="play" aria-label="Play clip">
+                <svg viewBox="0 0 20 20"><path id="play-icon" d="M6 4 16 10 6 16Z" /></svg>
+              </button>
+              <input id="scrub" type="range" min="0" max="1" step="0.01" value="0" aria-label="Clip time" />
+              <span id="time"></span>
+            </div>
+          </div>
+          <div class="row clip-row">
+            <strong id="clip-description">Development footage</strong><span id="clip-index"></span>
+          </div>
+          <div id="clip-scores"></div>
+        </section>
+      </div>
+      <section id="validation">
+        <div class="toolbar">
+          <div>
+            <h2>Validation explorer</h2>
+            <p id="cohort">Out-of-fold predictions</p>
+          </div>
+          <div class="controls">
+            <select id="method" aria-label="Validation model"></select>
+            <select id="horizon" aria-label="Prediction horizon">
+              <option value="1500">1.5 s ahead</option>
+              <option value="1000">1.0 s ahead</option>
+              <option value="500">0.5 s ahead</option>
+            </select>
+          </div>
         </div>
-        <div class="empty" id="results-empty">Scores appear as models finish validation.</div>
-        <div class="table-scroll" id="results-wrap" hidden>
+        <p id="review-empty" class="panel empty">
+          Run compare with --operating-points --dashboard-data runs/review.json to explore predictions.
+        </p>
+        <div id="explorer" class="panel" hidden>
+          <div id="measures"></div>
+          <div class="explore-body">
+            <div>
+              <div class="row">
+                <h3>Score distribution</h3>
+                <span id="cut-label"></span><button id="reset">Reset cutoff</button>
+              </div>
+              <canvas id="distribution" role="img" aria-label="Score distribution by true label"></canvas>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.001"
+                value=".5"
+                id="threshold"
+                aria-label="Alert threshold"
+              />
+              <div class="axis">
+                <span>0 · Clear</span><span>Drag to test a cutoff</span><span>1 · Alert</span>
+              </div>
+              <div class="legend">
+                <span class="blue">Normal driving</span><span class="orange">Collision or near miss</span>
+              </div>
+            </div>
+            <div>
+              <h3>Prediction outcomes</h3>
+              <p>Choose a result to review its clips.</p>
+              <div id="matrix"></div>
+              <p id="policy"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="comparison" class="panel">
+        <div class="row heading">
+          <h3>Model comparison</h3>
+          <select id="fold" aria-label="Comparison fold"></select>
+        </div>
+        <p id="table-note">Average precision by lead time</p>
+        <div class="table-scroll">
           <table>
-            <thead><tr><th scope="col">Model</th><th scope="col">0.5 s</th><th scope="col">1.0 s</th><th scope="col">1.5 s</th><th scope="col">Mean AP</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>0.5 s</th>
+                <th>1.0 s</th>
+                <th>1.5 s</th>
+                <th>Mean AP</th>
+                <th>Fold spread</th>
+              </tr>
+            </thead>
             <tbody id="results-body"></tbody>
           </table>
         </div>
       </section>
-    </div>
-
-    <section class="panel log-panel" aria-labelledby="log-heading">
-      <div class="section-top"><h2 id="log-heading">Activity</h2><span id="event-count"></span></div>
-      <p id="log-empty" class="empty">Video counts, model settings, milestones, and errors will appear here.</p>
-      <ol id="event-log" class="event-log"></ol>
-    </section>
-  </main>
-</body>
+      <section id="activity" class="panel">
+        <div class="row heading">
+          <h3>Run activity</h3>
+          <span id="event-count"></span><label><input type="checkbox" id="batches" /> Show batches</label>
+        </div>
+        <ol id="event-log"></ol>
+      </section>
+      <footer>
+        Local recordings only · Research scores on curated clips · Unsuitable for driving alerts
+      </footer>
+    </main>
+  </body>
 </html>

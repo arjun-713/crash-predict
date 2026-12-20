@@ -153,3 +153,15 @@ The diverse variant took the first and last candidates. The hard-negative varian
 | Midpoint and two hard examples | 0.7395 | 0.6813 | 332 / 600 | 62.33% |
 
 The result also held with thresholds fitted inside each training split. The original ensemble made 251 false alarms, the diverse variant made 302 and the hard-negative variant made 331. Our validation negatives all come from the midpoint, so this comparison leaves open whether extra windows help on continuous drives. We should measure that separately before deciding which sampling strategy to use there. [Comparison](runs/comparison-v3.json) · [Inner calibration](runs/mining-dev/inner-calibration.json)
+
+## 8. Making training visible
+
+### Why track training and validation loss together?
+
+**Answer.** A falling training loss can hide a model getting worse on unseen clips. We reran the three neural heads on MPS across four development folds with telemetry enabled. All three reproduced their original mean APs. On fold 3 the GRU reached its lowest validation loss of 0.614 at epoch 2. By epoch 10 its training loss fell to 0.071 while validation loss rose to 1.396. We kept the fixed ten-epoch recipe for this comparison. If we test early stopping, we should choose the stopping point within training data before scoring the outer fold.
+
+The dashboard records sampled batch loss, source IDs, cutoff times and epoch-level validation AP at the three horizons. It skips intermediate validation when there is no reserved fold, so the original final-test procedure stays intact. A recorded replay uses the event timestamps and skips startup time before measurements begin. It never launches training. [Training code](src/dashcam_anticipation/neural.py)
+
+### What do the video and the interactive threshold show?
+
+**Answer.** The video follows sampled training windows when available. In review mode it shows context leading up to an out-of-fold prediction. The explorer uses a separate, saved snapshot from the latest development comparison. Moving its threshold recalculates outcomes locally and leaves the model files and training settings unchanged. The comparison export rejects partial cohorts and reserved sources. This lets us inspect false alarms without drawing new examples from the old test fold. [Dashboard guide](README.md#watch-training-live)

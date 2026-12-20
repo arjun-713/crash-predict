@@ -192,3 +192,11 @@ def test_neural_benchmark_matches_cpu_cohort(dataset, tmp_path):
     assert sum(event["kind"] == "epoch" and np.isfinite(event["loss"]) for event in events) == 3
     assert sum(event["kind"] == "metrics" for event in events) == 6
     assert len(events[-2]["results"]) == 6
+    for event in events:
+        if event["kind"] == "epoch":
+            assert np.isfinite(event["validation_loss"])
+            assert 0 <= event["validation_ap"]["mean_ap"] <= 1
+        if event["kind"] == "batch":
+            assignments = json.loads(splits.read_text())["folds"]
+            assert assignments[event["source"]] == 1
+            assert np.isfinite(event["loss"])
