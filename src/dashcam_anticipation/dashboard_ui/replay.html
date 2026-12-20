@@ -79,6 +79,13 @@
           <div id="score-info" class="row">
             <span id="state-text">Waiting for video</span><span id="cutoff"></span>
           </div>
+          <div id="rule" hidden>
+            <label for="policy">Alert rule</label>
+            <select id="policy">
+              <option value="standard">Recall target</option>
+              <option value="strict">Stricter cutoff</option>
+            </select>
+          </div>
           <div id="events">
             <h3>Alert history</h3>
             <div id="jumps"></div>
@@ -98,7 +105,8 @@
         ></canvas>
         <div class="row">
           <p id="explain">
-            Select a point to seek. Three consecutive readings above the cutoff confirm an alert.
+            Select a point to seek. Three readings at or above the cutoff confirm an alert. Scoring stops at
+            the labeled event.
           </p>
           <p id="speed"></p>
         </div>

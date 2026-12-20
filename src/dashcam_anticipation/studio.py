@@ -110,6 +110,10 @@ class Studio:
                 "alerts": episodes(points, bundle["threshold"]),
                 "points": points,
             }
+            strict = self.samples().get("strict")
+            if strict:
+                cut = strict["refit"]
+                result["strict"] = {"threshold": cut, "alerts": episodes(points, cut)}
         except (ValueError, av.FFmpegError) as exc:
             result = {
                 "status": "error",

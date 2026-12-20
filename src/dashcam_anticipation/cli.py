@@ -9,7 +9,7 @@ import av
 import joblib
 import numpy as np
 
-from .alerts import annotate, evaluate_alerts
+from .alerts import annotate, calibrate_alerts, evaluate_alerts
 from .baseline import MODES, describe_window, fit_model, recording_features
 from .dashboard import serve
 from .data import make_folds, read_recordings
@@ -357,6 +357,15 @@ def main() -> None:
     command.add_argument("--device", default="auto")
     command.add_argument("--output", type=Path, default=Path("runs/alerts"))
     command.set_defaults(run=evaluate_alerts)
+
+    command = subparsers.add_parser(
+        "calibrate-alerts",
+        help="Compare a training-negative 95th percentile cutoff on saved traces",
+    )
+    command.add_argument("--models", type=Path, default=Path("runs/dino-dev"))
+    command.add_argument("--features", type=Path, default=Path("runs/dino.npz"))
+    command.add_argument("--output", type=Path, default=Path("runs/alerts"))
+    command.set_defaults(run=calibrate_alerts)
 
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
     command.add_argument("--video", type=Path, required=True)

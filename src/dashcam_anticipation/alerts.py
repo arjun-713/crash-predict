@@ -158,3 +158,72 @@ def evaluate_alerts(args):
     }
     write_json(args.output / "report.json", report)
     print(json.dumps(report["summary"], indent=2))
+
+
+def negative_cutoff(x, y, horizons, groups, train, fit_model):
+    """Use cross-fitted midpoint scores of training negatives only."""
+    import numpy as np
+
+    held = []
+    for group in np.unique(groups[train]):
+        fit = train & (groups != group)
+        predict = train & (groups == group) & (y == 0) & (horizons == 1500)
+        if not predict.any() or len(np.unique(y[fit])) != 2:
+            raise ValueError("Insufficient sources for negative calibration")
+        held.extend(fit_model(x[fit], y[fit]).predict_proba(x[predict])[:, 1])
+    if not held or not np.isfinite(held).all():
+        raise ValueError("Missing finite negative scores")
+    return float(np.quantile(held, 0.95, method="higher"))
+
+
+def calibrate_alerts(args):
+    """Add a stricter operating point to existing traces without rescoring any video."""
+    import numpy as np
+
+    from .probes import classifier, feature_matrix
+
+    report = json.loads((args.output / "report.json").read_text())
+    metrics = json.loads((args.models / "metrics.json").read_text())
+    folds = metrics["source_folds"]
+    holdout = metrics["reserved_fold"]
+    if holdout is None or report["holdout"] != holdout:
+        raise ValueError("The replay and models must have the same holdout")
+    with np.load(args.features, allow_pickle=False) as cache:
+        if (
+            set(cache["ids"]) != {s for s, fold in folds.items() if fold != holdout}
+            or cache["weights"].item() != metrics["settings"]["encoder_sha256"]
+        ):
+            raise ValueError("Inconsistent encoder or development sources")
+        x = feature_matrix(cache)
+        y, h = cache["targets"], cache["horizons"]
+        groups = np.array([folds[s] for s in cache["ids"]])
+
+    def fit(x, y):
+        return classifier("dino_ensemble").fit(x, y)
+
+    thresholds = {}
+    for fold in sorted(set(folds.values()) - {holdout}):
+        thresholds[fold] = negative_cutoff(x, y, h, groups, groups != fold, fit)
+    refit = negative_cutoff(x, y, h, groups, np.ones(len(y), dtype=bool), fit)
+    rows = []
+    for row in report["rows"]:
+        source = row["id"]
+        if folds[source] != row["fold"] or row["fold"] == holdout:
+            raise ValueError("Unexpected replay source")
+        trace = json.loads((args.output / f"{source}.json").read_text())
+        if trace["id"] != source or trace["event"] != row["event"]:
+            raise ValueError("Trace does not match report")
+        threshold = thresholds[row["fold"]]
+        rows.append(
+            {**row, "threshold": threshold, **annotate(trace["points"], threshold, row["event"])}
+        )
+    report["strict"] = {
+        "thresholds": thresholds,
+        "refit": refit,
+        "summary": summarize(rows),
+        "rows": rows,
+    }
+    temp = args.output / "report.tmp"
+    write_json(temp, report)
+    temp.replace(args.output / "report.json")
+    print(json.dumps(report["strict"]["summary"], indent=2))

@@ -234,3 +234,13 @@
     margin-left: auto;
   }
 }
+#rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#rule select {
+  padding: 5px 8px;
+  font-size: 0.83rem;
+}

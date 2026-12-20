@@ -10,7 +10,9 @@ const names = {
   unlabeled: "Unlabeled",
 };
 const time = (t) => t.toFixed(2) + " s";
-let rows = [],
+let report,
+  uploadResult,
+  rows = [],
   record = null,
   local = "",
   version = 0,
@@ -71,7 +73,7 @@ film.onseeked = film.onpause = sync;
 film.onerror = () => {
   if (film.hasAttribute("src")) notice("Video playback failed. Check the local file or use H.264 MP4.", true);
 };
-function show(data, url, title) {
+function show(data, url, title, keepTime = false) {
   film.pause();
   if (local && local !== url) {
     URL.revokeObjectURL(local);
@@ -80,7 +82,7 @@ function show(data, url, title) {
   record = data;
   hover = null;
   $("blank").hidden = true;
-  film.src = url;
+  if (!keepTime) film.src = url;
   $("file").textContent = title;
   $("outcome").textContent = names[data.outcome];
   $("outcome").style.color = ["false_alarm", "miss"].includes(data.outcome) ? "var(--rust)" : "var(--teal)";
@@ -115,7 +117,7 @@ function show(data, url, title) {
     description[data.outcome] +
     (data.fold != null ? " Held out of fold " + data.fold + " model training." : "");
   const start = firstValid ?? data.event ?? data.alerts[0] ?? data.duration / 2;
-  film.onloadedmetadata = () => seek(Math.max(1.5, start - 2));
+  if (!keepTime) film.onloadedmetadata = () => seek(Math.max(1.5, start - 2));
   sync();
 }
 function draw() {
@@ -219,17 +221,19 @@ async function example() {
     const data = await request("/api/sample/" + id);
     if (seq !== version) return;
     notice();
-    show(data, "/video/" + id + ".mp4", "Clip #" + id);
+    uploadResult = null;
+    show({ ...data, ...rows.find((row) => row.id === id) }, "/video/" + id + ".mp4", "Clip #" + id);
   } catch (e) {
     notice(e.message, true);
   }
 }
-function filter() {
+function filter(id = null, load = true) {
   const choices = rows.filter((r) => r.outcome === $("category").value);
   $("source").replaceChildren(...choices.map((r) => new Option("#" + r.id, r.id)));
-  example();
+  if (id) $("source").value = id;
+  if (load) example();
 }
-$("category").onchange = filter;
+$("category").onchange = () => filter();
 $("source").onchange = example;
 $("next-clip").onclick = () => {
   const pick = $("source");
@@ -238,7 +242,7 @@ $("next-clip").onclick = () => {
 };
 $("choose").onclick = () => $("upload").click();
 function controls(busy) {
-  $("choose").disabled = busy;
+  $("choose").disabled = $("policy").disabled = busy;
   for (const id of ["category", "source", "next-clip"]) $(id).disabled = busy || !rows.length;
 }
 $("upload").onchange = async () => {
@@ -262,7 +266,8 @@ $("upload").onchange = async () => {
         if (local) URL.revokeObjectURL(local);
         local = URL.createObjectURL(file);
         notice();
-        show(result, local, file.name);
+        uploadResult = result;
+        show(withPolicy(result), local, file.name);
         break;
       }
       const ratio = (result.done || 0) / (result.total || 1);
@@ -288,28 +293,50 @@ $("save").onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
+function withPolicy(data) {
+  const { strict, ...base } = data;
+  return $("policy").value === "strict" && strict ? { ...base, ...strict } : base;
+}
+function refreshPolicy(keep = false) {
+  const info = $("policy").value === "strict" ? report.strict : report;
+  rows = info.rows;
+  if (!rows.length) {
+    $("blank").hidden = false;
+    return;
+  }
+  const s = info.summary;
+  for (const option of $("category").options) option.disabled = !rows.some((r) => r.outcome === option.value);
+  const row = keep && record?.id ? rows.find((r) => r.id === record.id) : null;
+  // Open a representative warning rather than picking the largest lead time.
+  const caught = rows.filter((r) => r.outcome === "caught").sort((a, b) => a.lead_s - b.lead_s);
+  const initial = row || caught[Math.floor(caught.length / 2)] || rows[0];
+  $("category").value = initial.outcome;
+  $("audit").textContent =
+    "Continuous replay · " +
+    s.caught +
+    " / " +
+    s.events +
+    " events caught in the last 3.5 s · " +
+    s.flagged_normal +
+    " / " +
+    s.normal +
+    " normal videos flagged · Curated sample";
+  filter(initial.id, !keep || !record);
+  if (keep && record) {
+    if (uploadResult) show(withPolicy(uploadResult), local, $("file").textContent, true);
+    else if (row) show({ ...record, ...row }, film.src, $("file").textContent, true);
+  }
+}
+$("policy").onchange = () => {
+  version++;
+  refreshPolicy(true);
+};
 async function init() {
   controls(true);
   try {
-    const info = await request("/api/samples");
-    rows = info.rows;
-    if (rows.length) {
-      const s = info.summary;
-      for (const option of $("category").options)
-        option.disabled = !rows.some((r) => r.outcome === option.value);
-      $("category").value = rows.some((r) => r.outcome === "caught") ? "caught" : rows[0].outcome;
-      $("audit").textContent =
-        "Continuous replay · " +
-        s.caught +
-        " / " +
-        s.events +
-        " events caught in the last 3.5 s · " +
-        s.flagged_normal +
-        " / " +
-        s.normal +
-        " normal videos flagged · Curated sample";
-      filter();
-    } else $("blank").hidden = false;
+    report = await request("/api/samples");
+    $("rule").hidden = !report.strict;
+    refreshPolicy();
   } catch (e) {
     notice(e.message, true);
   } finally {

@@ -441,7 +441,11 @@ function chartData(run) {
     if (rows.some((e) => e.validation_loss != null))
       lines.push(["Validation", rows.map((e) => e.validation_loss)]);
     x = rows.map((e) => e.epoch);
-    note = "Binary cross-entropy · Lower is better";
+    const objective = {
+      anticipation: "Time-weighted cross-entropy",
+      anticipation_smooth: "Time-weighted cross-entropy + smoothness",
+    };
+    note = (objective[rows[0]?.model] || "Binary cross-entropy") + " · Lower is better";
     const batch = recent(source || [], "batch");
     if (batch?.learning_rate) note += " · Learning rate " + batch.learning_rate;
     if (rows.length > 1 && rows.at(-1).validation_loss != null) {

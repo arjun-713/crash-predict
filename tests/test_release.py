@@ -137,3 +137,28 @@ def test_teacher_never_sees_outer_labels_and_alignment_fails_closed():
     }
     with pytest.raises(ValueError, match="endpoints"):
         aligned(cache, {**cache, "endpoints": np.array([0, 5])})
+
+
+def test_negative_calibration_excludes_outer_sources_and_repeated_horizons():
+    from dashcam_anticipation.alerts import negative_cutoff
+
+    groups = np.repeat(np.arange(4), 6)
+    horizons = np.tile([500, 1000, 1500], 8)
+    labels = np.tile([0, 0, 0, 1, 1, 1], 4)
+    x = np.arange(len(groups))
+    predicted = []
+
+    def fit(indices, targets):
+        assert 3 not in groups[indices]
+        np.testing.assert_array_equal(labels[indices], targets)
+
+        def predict(query):
+            assert set(groups[indices]).isdisjoint(groups[query])
+            predicted.extend(query)
+            return np.column_stack([1 - query / 24, query / 24])
+
+        return SimpleNamespace(predict_proba=predict)
+
+    value = negative_cutoff(x, labels, horizons, groups, groups != 3, fit)
+    assert predicted == [2, 8, 14]
+    assert value == pytest.approx(14 / 24)
