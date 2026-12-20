@@ -2,7 +2,7 @@
 
 Predict whether a road-facing dashcam clip is approaching a collision or near miss using frames available before the event. The project evaluates models on recorded footage and produces a timestamped risk-score timeline for offline review.
 
-The dashboard compares 31 configurations and checkpoints across RGB and flow, ResNet-18, DINOv2, vehicle tracking, temporal attention and growing neural classifiers. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
+The dashboard compares 40 configurations and checkpoints across RGB and flow, ResNet-18, DINOv2, vehicle tracking, temporal attention and growing neural classifiers. The current development model is a DINOv2 ensemble. The [decision log](decision_reasons.md) explains the experiments and their limitations. See the [project plan](PLAN.md) and [dataset and evaluation protocol](docs/data-and-evaluation.md).
 
 ## Setup
 
@@ -114,6 +114,19 @@ uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neur
 - Select a dot to trace one hidden neuron. The three inputs show each feature group's contribution before the ReLU activation. The output weight times the activation gives the neuron's contribution to the logit. The clip score is the sigmoid of the summed contributions plus the output bias. Color intensity is relative to the largest absolute contribution at that epoch. **View** opens the recorded clip.
 - The diagram tracks one fixed inner validation event per fold at 1.5 seconds before the event. Its false alarm count covers the 90 normal inner videos with a fresh threshold per epoch. **Validation explorer** covers the outer predictions across 600 normal videos after refitting. The growing and fixed 16-neuron networks share a starting point and can produce identical early checkpoints.
 - To repeat the experiment, change the base seed with `--seed 142` or `--seed 242` and use a separate output directory for each. Compare each run separately because the model names repeat. See [the results and decision](decision_reasons.md#13-does-a-growing-neural-network-reduce-false-alarms).
+
+## Compare growth and pruning
+
+Run the growth benchmark above first. This adds nine checkpoint comparisons for three pruning strategies. The final command preserves earlier runs and vehicle overlays in the explorer. Use the baseline and neural output directory names from your previous commands.
+
+```bash
+uv run --locked --extra neural dashcam benchmark-growth --prune --features runs/dino.npz --splits runs/folds.json --holdout 4 --device mps --epochs 60 --output runs/prune-dev --events runs/training.jsonl
+uv run --locked --extra neural dashcam compare --predictions runs/{baseline,neural,dino-dev,mining-dev,gru-dev,road-dev,attention-dev,growth-dev,prune-dev}/predictions.csv --operating-points --dashboard-data runs/review.json --attention runs/attention-dev --output runs/comparison-v6.json --events runs/training.jsonl
+```
+
+In the [network visualizer](http://127.0.0.1:8765/#network), select **Grow + prune**. Jump between epochs **45** and **46**. Dashed circles mark removed neurons at their original positions. Solid gray circles are surviving neurons that are inactive for this example. **Best after pruning** finds the lowest inner validation loss after removal. For a comparison at equal training duration, choose the **final** rows in the validation explorer. The per-fold checkpoints store compact block widths, original neuron IDs and training normalization statistics. Load the model with `GrowingHead.from_checkpoint` and normalize its input features using the saved mean and scale.
+
+For the two additional seeds, repeat the training command with `--seed 142` and `--seed 242` and separate output directories. Pair each with the matching growth run in its own comparison. [The decision log](decision_reasons.md#14-can-we-remove-neurons-without-increasing-false-alarms) records the results and the reason for keeping the existing model.
 
 ## Replay a CPU baseline
 

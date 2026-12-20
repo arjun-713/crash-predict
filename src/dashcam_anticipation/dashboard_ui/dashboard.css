@@ -999,3 +999,18 @@ footer {
   text-decoration: underline;
   background: transparent;
 }
+#net-units button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+#net-units button:disabled::before,
+#net-removed::before {
+  background: transparent;
+  border: 1px dashed #859ab2;
+  box-shadow: none;
+  outline: none;
+}
+#net-units button:disabled::before {
+  width: 48%;
+  height: 48%;
+}

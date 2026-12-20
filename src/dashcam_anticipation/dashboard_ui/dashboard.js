@@ -47,6 +47,15 @@ for (const [id, title] of Object.entries({
   labels[id + "_10"] = title + " · epoch 10";
   labels[id + "_last"] = title + " · final";
 }
+for (const [id, title] of Object.entries({
+  mlp_grow_prune: "Grow + prune",
+  mlp_grow_random: "Grow + random removal",
+  mlp128_prune: "128 + prune",
+})) {
+  labels[id] = title + " · selected after pruning";
+  labels[id + "_before"] = title + " · before pruning";
+  labels[id + "_last"] = title + " · final";
+}
 const statusNames = { complete: "Completed", interrupted: "Interrupted", error: "Failed" };
 const modelName = (mode) => labels[mode] || mode;
 const fmt = (n) => n.toLocaleString("en-US");
@@ -658,9 +667,11 @@ function loadNetwork(events) {
     ? net.key
     : follow
       ? latestKey
-      : net.groups.has("mlp_grow-0")
-        ? "mlp_grow-0"
-        : latestKey;
+      : net.groups.has("mlp_grow_prune-0")
+        ? "mlp_grow_prune-0"
+        : net.groups.has("mlp_grow-0")
+          ? "mlp_grow-0"
+          : latestKey;
   options(
     $("net-series"),
     [...net.groups].map(([key, rows]) => [
@@ -695,7 +706,9 @@ $("net-follow").onclick = () => {
 };
 $("net-best").onclick = () => {
   const rows = netRows();
-  seekNet(rows.indexOf(rows.reduce((a, b) => (a.validation_loss <= b.validation_loss ? a : b))));
+  const post = rows.filter((row) => row.unit_ids);
+  const choices = post.length ? post : rows;
+  seekNet(rows.indexOf(choices.reduce((a, b) => (a.validation_loss <= b.validation_loss ? a : b))));
 };
 $("net-play").onclick = () => {
   if (net.timer) return stopNet();
@@ -719,10 +732,15 @@ function renderNetwork() {
     units = e.network.units,
     values = units.map(contribution);
   const largest = Math.max(...values.map(Math.abs));
-  const selected =
-    net.unit !== null && net.unit < units.length
-      ? net.unit
-      : values.findIndex((v) => Math.abs(v) === largest);
+  // Keep a neuron's original slot and ID when the model compacts its tensors.
+  const ids = e.unit_ids || units.map((_, i) => i + 1);
+  const slots = e.unit_ids ? Math.max(...rows.slice(0, index + 1).map((row) => row.width)) : e.width;
+  const removed = slots - e.width;
+  const pinnedIndex = ids.indexOf(net.unit);
+  const selected = pinnedIndex >= 0 ? pinnedIndex : values.findIndex((v) => Math.abs(v) === largest);
+  $("net-removed").hidden = !removed;
+  $("net-removed").textContent = removed + " pruned";
+  $("net-best").textContent = rows.some((row) => row.unit_ids) ? "Best after pruning" : "Lowest loss";
   const unit = units[selected];
   $("net-epoch").textContent = "Epoch " + e.epoch + "/" + e.epochs;
   $("net-slider").max = rows.length;
@@ -751,19 +769,29 @@ function renderNetwork() {
     label.style.color = unit[i] >= 0 ? "var(--teal)" : "var(--rust)";
   });
   const grid = $("net-units");
-  const cols = units.length === 16 ? 4 : units.length <= 64 || grid.parentElement.clientWidth < 510 ? 8 : 16;
+  const cols = slots === 16 ? 4 : slots <= 64 || grid.parentElement.clientWidth < 510 ? 8 : 16;
   grid.style.setProperty("--columns", cols);
-  while (grid.children.length > units.length) grid.lastChild.remove();
-  values.forEach((v, i) => {
-    let b = grid.children[i];
+  while (grid.children.length > slots) grid.lastChild.remove();
+  const byID = new Map(ids.map((id, i) => [id, i]));
+  for (let id = 1; id <= slots; id++) {
+    const i = byID.get(id);
+    let b = grid.children[id - 1];
     if (!b) {
       b = node("button");
       b.onclick = () => {
-        net.unit = i;
+        net.unit = id;
         renderNetwork();
       };
       grid.append(b);
     }
+    b.disabled = i === undefined;
+    if (b.disabled) {
+      b.title = "Neuron " + id + " · pruned";
+      b.setAttribute("aria-label", b.title);
+      b.removeAttribute("aria-pressed");
+      continue;
+    }
+    const v = values[i];
     const color = v === 0 ? "#c2d1e2" : v > 0 ? "#08755f" : "#ad4726";
     b.style.setProperty(
       "--fill",
@@ -771,12 +799,12 @@ function renderNetwork() {
         ? color
         : "color-mix(in srgb, " + color + " " + (38 + 62 * Math.sqrt(Math.abs(v) / largest)) + "%, white)",
     );
-    b.title = "Neuron " + (i + 1) + " · logit " + signed(v);
+    b.title = "Neuron " + id + " · logit " + signed(v);
     b.setAttribute("aria-label", b.title);
     b.setAttribute("aria-pressed", String(selected === i));
-  });
+  }
   $("net-detail").replaceChildren(
-    node("strong", "Neuron " + (selected + 1)),
+    node("strong", "Neuron " + ids[selected]),
     node("span", "Bias " + signed(unit[3])),
     node("span", "ReLU " + activation(unit).toFixed(3)),
     node("span", "Output weight " + signed(unit[4])),
@@ -785,13 +813,13 @@ function renderNetwork() {
   const marks = $("net-marks");
   marks.replaceChildren();
   rows.forEach((row, i) => {
-    if (i && row.width === rows[i - 1].width) return;
+    if (i && row.width === rows[i - 1].width && !(rows[i + 1]?.unit_ids && !row.unit_ids)) return;
     const b = node("button", "Epoch " + row.epoch + " · " + row.width + " neurons");
     b.onclick = () => seekNet(i);
-    b.setAttribute("aria-pressed", String(row.width === e.width));
+    b.setAttribute("aria-pressed", String(row.epoch === e.epoch));
     marks.append(b);
   });
-  drawNetworkLinks(unit, grid.children[selected]);
+  drawNetworkLinks(unit, grid.children[ids[selected] - 1]);
 }
 function drawNetworkLinks(unit, button) {
   const canvas = $("net-wires");
