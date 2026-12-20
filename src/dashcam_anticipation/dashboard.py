@@ -82,7 +82,11 @@ def request_handler(
                 return self.send_error(403)
             try:
                 self.connection.settimeout(60)
-                token = studio.submit(self.rfile, int(self.headers.get("Content-Length", "0")))
+                token = studio.submit(
+                    self.rfile,
+                    int(self.headers.get("Content-Length", "0")),
+                    self.headers.get("X-Dashcam-Model", "dino_ensemble"),
+                )
                 self.reply(202, "application/json", {"job": token})
             except (ValueError, OSError, RuntimeError) as exc:
                 self.reply(

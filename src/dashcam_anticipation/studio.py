@@ -41,14 +41,17 @@ class Studio:
         self.busy = threading.Lock()
         self.current = (None, {})
         self.encoder = None
+        self.video_encoder = None
 
     def samples(self):
         report = self.root / "alerts" / "report.json"
-        if not report.exists():
-            return {"rows": []}
-        return json.loads(report.read_text())
+        data = json.loads(report.read_text()) if report.exists() else {"rows": []}
+        data["has_fusion"] = (self.root / "vjepa2-dev/development-vjepa2_scene.joblib").is_file()
+        return data
 
-    def submit(self, stream, length):
+    def submit(self, stream, length, mode="dino_ensemble"):
+        if mode not in {"dino_ensemble", "vjepa2_scene"}:
+            raise ValueError("Unknown upload model.")
         if not self.busy.acquire(blocking=False):
             raise RuntimeError("Another video is being analyzed. Try again after it finishes.")
         temp = None
@@ -59,7 +62,9 @@ class Studio:
                 copy_upload(stream, out, length)
             token = secrets.token_hex(16)
             self.current = (token, {"status": "loading"})
-            threading.Thread(target=self.analyze, args=(token, temp, path), daemon=True).start()
+            threading.Thread(
+                target=self.analyze, args=(token, temp, path, mode), daemon=True
+            ).start()
             return token
         except Exception:
             if temp:
@@ -67,7 +72,7 @@ class Studio:
             self.busy.release()
             raise
 
-    def analyze(self, token, temp, path):
+    def analyze(self, token, temp, path, mode):
         def progress(done, total):
             self.current = (token, {"status": "running", "done": done, "total": total})
 
@@ -83,25 +88,41 @@ class Studio:
             duration = video_duration(path)
             if not 1.5 < duration <= MAX_SECONDS:
                 raise ValueError("Choose a video longer than 1.5 seconds and up to 10 minutes.")
-            model = self.root / "dino-dev" / "development-dino_ensemble.joblib"
+            fusion = mode == "vjepa2_scene"
+            folder = "vjepa2-dev" if fusion else "dino-dev"
+            model = self.root / folder / f"development-{mode}.joblib"
             checkpoint = self.root / "dinov2_vits14_pretrain.pth"
             if not model.is_file() or not checkpoint.is_file():
-                raise ValueError("Missing local DINOv2 model. Follow the replay setup in README.")
+                raise ValueError("Missing local model. Follow the replay setup in README.")
             from .dino import load_encoder, replay_dino
             from .neural import select_device
 
             if self.encoder is None:
                 self.encoder = load_encoder(checkpoint, select_device(self.device))
             bundle = joblib.load(model)
+            replay = replay_dino
+            extra = {}
+            if fusion:
+                from .foundation import load_video_encoder
+                from .fusion import replay_fusion
+
+                if self.video_encoder is None:
+                    self.video_encoder = load_video_encoder(
+                        "vjepa2", self.root, select_device(self.device)
+                    )
+                replay = replay_fusion
+                extra["video_encoder"] = self.video_encoder
             start = time.perf_counter()
-            points = replay_dino(
+            points = replay(
                 SimpleNamespace(video=path, device=self.device),
                 bundle,
                 encoder=self.encoder,
                 progress=progress,
+                **extra,
             )
             result = {
                 "status": "complete",
+                "mode": mode,
                 "duration": duration,
                 "event": None,
                 "outcome": "unlabeled",
@@ -110,9 +131,12 @@ class Studio:
                 "alerts": episodes(points, bundle["threshold"]),
                 "points": points,
             }
-            strict = self.samples().get("strict")
-            if strict:
-                cut = strict["refit"]
+            cut = (
+                bundle.get("strict_threshold")
+                if fusion
+                else self.samples().get("strict", {}).get("refit")
+            )
+            if cut is not None:
                 result["strict"] = {"threshold": cut, "alerts": episodes(points, cut)}
         except (ValueError, av.FFmpegError) as exc:
             result = {
@@ -130,6 +154,8 @@ class Studio:
                 "error": "Inference failed. Check the dashboard terminal and neural dependencies.",
             }
         finally:
-            temp.cleanup()
-        self.current = (token, result)
-        self.busy.release()
+            try:
+                temp.cleanup()
+            finally:
+                self.current = (token, result)
+                self.busy.release()

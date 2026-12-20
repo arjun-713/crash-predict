@@ -162,3 +162,31 @@ def test_negative_calibration_excludes_outer_sources_and_repeated_horizons():
     value = negative_cutoff(x, labels, horizons, groups, groups != 3, fit)
     assert predicted == [2, 8, 14]
     assert value == pytest.approx(14 / 24)
+
+
+def test_batched_replay_preserves_context_across_boundaries(monkeypatch):
+    pytest.importorskip("torch")
+    from dashcam_anticipation import fusion
+
+    def decoder(path, times, size):
+        assert times == sorted(set(times))
+        for t in times:
+            yield np.full((*size, 3), t)
+
+    monkeypatch.setattr(fusion, "sample_frames", decoder)
+    end = np.arange(8, 21) / 4
+    for offsets in (np.linspace(1.875, 0, 8), np.arange(3, -1, -1) / 2):
+        grid = end[:, None] - offsets
+        batches = list(fusion.frame_batches("example.mp4", grid, (2, 3)))
+        assert [len(a) for a in batches] == [4, 4, 4, 1]
+        np.testing.assert_allclose(np.concatenate(batches)[:, :, 0, 0, 0], grid, atol=1e-9)
+
+
+def test_fusion_cutoffs_use_only_early_positives_and_normal_midpoints():
+    pytest.importorskip("torch")
+    from dashcam_anticipation.fusion import cutoffs
+
+    labels = np.repeat([0, 0, 1, 1], 3)
+    horizons = np.tile([500, 1000, 1500], 4)
+    scores = np.array([1, 1, 0.6, 1, 1, 0.7, 0, 0, 0.5, 0, 0, 0.8])
+    assert cutoffs(labels, horizons, scores) == {"threshold": 0.5, "strict_threshold": 0.7}

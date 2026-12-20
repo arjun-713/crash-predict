@@ -118,6 +118,12 @@ def benchmark_video(args):
     run(args)
 
 
+def fit_fusion(args):
+    from .fusion import fit_fusion as run
+
+    run(args)
+
+
 def encode_video(args):
     from .foundation import encode_video as run
 
@@ -172,10 +178,15 @@ def benchmark_arguments(command: argparse.ArgumentParser) -> None:
 def replay(args: argparse.Namespace) -> None:
     bundle = joblib.load(args.model)
     mode, model = bundle["mode"], bundle["model"]
-    if mode.startswith("dino_") or mode in ("boxes_only", "geometry_only"):
+    if mode.startswith("dino_") or mode in ("boxes_only", "geometry_only", "vjepa2_scene"):
         from .dino import replay_dino
 
-        points = replay_dino(args, bundle)
+        if mode == "vjepa2_scene":
+            from .fusion import replay_fusion
+
+            points = replay_fusion(args, bundle)
+        else:
+            points = replay_dino(args, bundle)
         write_json(
             args.output,
             {
@@ -367,12 +378,21 @@ def main() -> None:
     command.add_argument("--output", type=Path, default=Path("runs/alerts"))
     command.set_defaults(run=calibrate_alerts)
 
+    command = subparsers.add_parser("fit-fusion", help="Calibrate and refit V-JEPA 2 + DINOv2")
+    command.add_argument("--features", type=Path, default=Path("runs/vjepa2.npz"))
+    command.add_argument("--scene", type=Path, default=Path("runs/dino.npz"))
+    command.add_argument("--splits", type=Path, default=Path("runs/folds.json"))
+    command.add_argument("--holdout", type=int, default=4)
+    command.add_argument("--output", type=Path, default=Path("runs/vjepa2-dev"))
+    command.set_defaults(run=fit_fusion)
+
     command = subparsers.add_parser("replay", help="Write an offline risk-score timeline")
     command.add_argument("--video", type=Path, required=True)
     command.add_argument("--model", type=Path, required=True, help="Locally produced model")
     command.add_argument("--output", type=Path, required=True)
     command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
     command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
+    command.add_argument("--weights-dir", type=Path, default=Path("runs"))
     command.set_defaults(run=replay)
 
     command = subparsers.add_parser("dashboard", help="Serve the local training dashboard")
@@ -385,6 +405,7 @@ def main() -> None:
 
     for name in (
         "prepare",
+        "fit-fusion",
         "evaluate-alerts",
         "encode-video",
         "benchmark-video",

@@ -32,10 +32,16 @@
       <div class="toolbar">
         <div>
           <h2>Collision anticipation</h2>
-          <p>Review recorded footage with the DINOv2 ensemble</p>
+          <p id="active-engine">DINOv2 ensemble · Recorded example</p>
         </div>
         <div class="controls">
-          <button id="save" disabled>Export JSON</button><button id="choose">Open video</button
+          <button id="save" disabled>Export JSON</button>
+          <label for="engine">Upload model</label>
+          <select id="engine">
+            <option value="dino_ensemble">DINOv2 · Faster</option>
+            <option value="vjepa2_scene" disabled>V-JEPA 2 + DINOv2</option>
+          </select>
+          <button id="choose">Open video</button
           ><input id="upload" type="file" accept=".mp4,video/mp4" hidden />
         </div>
       </div>

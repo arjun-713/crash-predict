@@ -14,6 +14,7 @@ const stages = {
   "benchmark-growth": "Neural growth",
   "evaluate-alerts": "Alert replay",
   "encode-video": "Video features",
+  "fit-fusion": "Fusion calibration",
   "benchmark-video": "Temporal models",
   compare: "Compare",
 };

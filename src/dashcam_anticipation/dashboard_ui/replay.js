@@ -80,6 +80,9 @@ function show(data, url, title, keepTime = false) {
     local = "";
   }
   record = data;
+  const model = data.mode === "vjepa2_scene" ? "V-JEPA 2 + DINOv2" : "DINOv2 ensemble";
+  $("active-engine").textContent = model + (data.id ? " · Recorded example" : " · Local MP4");
+  $("rule").hidden = data.id ? !report.strict : !uploadResult?.strict;
   hover = null;
   $("blank").hidden = true;
   if (!keepTime) film.src = url;
@@ -242,7 +245,7 @@ $("next-clip").onclick = () => {
 };
 $("choose").onclick = () => $("upload").click();
 function controls(busy) {
-  $("choose").disabled = $("policy").disabled = busy;
+  $("engine").disabled = $("choose").disabled = $("policy").disabled = busy;
   for (const id of ["category", "source", "next-clip"]) $(id).disabled = busy || !rows.length;
 }
 $("upload").onchange = async () => {
@@ -258,7 +261,7 @@ $("upload").onchange = async () => {
     const { job } = await request("/api/analyze", {
       method: "POST",
       body: file,
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { "Content-Type": "application/octet-stream", "X-Dashcam-Model": $("engine").value },
     });
     while (true) {
       const result = await request("/api/jobs/" + job);
@@ -298,10 +301,11 @@ function withPolicy(data) {
   return $("policy").value === "strict" && strict ? { ...base, ...strict } : base;
 }
 function refreshPolicy(keep = false) {
-  const info = $("policy").value === "strict" ? report.strict : report;
+  const info = $("policy").value === "strict" && report.strict ? report.strict : report;
   rows = info.rows;
   if (!rows.length) {
-    $("blank").hidden = false;
+    $("blank").hidden = !!uploadResult;
+    if (uploadResult) show(withPolicy(uploadResult), local, $("file").textContent, true);
     return;
   }
   const s = info.summary;
@@ -312,7 +316,7 @@ function refreshPolicy(keep = false) {
   const initial = row || caught[Math.floor(caught.length / 2)] || rows[0];
   $("category").value = initial.outcome;
   $("audit").textContent =
-    "Continuous replay · " +
+    "DINOv2 replay study · " +
     s.caught +
     " / " +
     s.events +
@@ -335,6 +339,7 @@ async function init() {
   controls(true);
   try {
     report = await request("/api/samples");
+    $("engine").options[1].disabled = !report.has_fusion;
     $("rule").hidden = !report.strict;
     refreshPolicy();
   } catch (e) {
