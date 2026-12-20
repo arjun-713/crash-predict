@@ -183,3 +183,21 @@ The dashboard records sampled batch loss, source IDs, cutoff times and epoch-lev
 **Answer.** A changing image patch might be a moving car, a shadow or the camera turning. We added a frozen COCO SSDLite320 MobileNetV3 detector to identify cars, motorcycles, buses and trucks explicitly. It uses the existing torchvision dependency and runs on MPS. We retained up to 16 detections per frame above a 0.30 score cutoff, with overlap suppression at 0.45 IoU. These are starting settings. No vehicle boxes were manually labeled for training or verification.
 
 We sample seven frames over 1.5 seconds at 4 Hz. The tracker matches each frame's boxes to active tracks using a one-to-one Hungarian assignment based on overlap, predicted center movement and size change. It tolerates one missed frame. Each window starts with an empty tracker, so a later window cannot change earlier IDs. The 3,600 windows matched the DINOv2 source IDs, cutoffs, labels and horizons exactly. Of these, 3,052 contained a detection and 2,354 had at least one track observed three or more times. The count includes repeated midpoint windows for normal clips. This is coverage, not an estimate of detection accuracy. [Implementation](src/dashcam_anticipation/tracking.py)
+
+## 11. Relative motion and collision geometry
+
+### Can tracked vehicles tell us whether a situation is becoming dangerous?
+
+**Answer.** We measured normalized box size, road position, lateral and vertical motion, projected center crossing, and apparent expansion. After at least three observations, the tracker fits a straight line through up to five past and current measurements. For an expanding object, its apparent scale divided by its growth rate gives a time-to-contact proxy. We cap its influence at a ten-second horizon and supply a validity flag. Turns, camera motion, detector jitter and changing object orientation can all distort it. We have no ground-truth distance, lane geometry or vehicle speed. [Features](src/dashcam_anticipation/geometry.py)
+
+We compared four variants with the original windows and reused the same inner calibration protocol. The box variants summarize detector outputs across time without relying on track identity. The geometry variants additionally use the matched tracks. When combined with DINOv2, the extra inputs go to both the regression and tree branches.
+
+| Model | Mean AP | AP at 1.5 s | Early recall with inner cutoffs | False alarms out of 600 |
+|---|---:|---:|---:|---:|
+| Original DINOv2 ensemble | 0.7858 | 0.7607 | 79.7% | 251 |
+| Boxes only | 0.6480 | 0.6320 | 78.7% | 343 |
+| Boxes and geometry | 0.6574 | 0.6190 | 79.7% | 360 |
+| DINOv2 with boxes | 0.7885 | 0.7582 | 79.3% | 261 |
+| DINOv2 with boxes and geometry | 0.7854 | 0.7520 | 79.3% | 268 |
+
+DINOv2 with boxes gained 0.0027 mean AP but lost early AP and made ten more false alarms. We kept the original ensemble for early warnings. We also verified offline replay on development video 00004 with the geometry model that excluded fold 0. [Scores](runs/road-dev/metrics.json) · [Threshold check](runs/road-dev/inner-calibration.json)

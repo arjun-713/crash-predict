@@ -11,6 +11,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from .evaluation import benchmark_cache, classification_metrics, early_threshold, write_json
+from .geometry import ROAD_MODES, agent_features, read_tracks, road_features
 
 
 def calibrate_inner(features, targets, horizons, folds, train, fit_model):
@@ -90,9 +91,9 @@ def classifier(mode):
         return make_pipeline(FunctionTransformer(spatial_only), linear)
     if mode == "dino_motion":
         return trees
-    if mode == "dino_fusion":
+    if mode in ("dino_fusion", "boxes_only", "geometry_only"):
         return linear
-    if mode in ("dino_ensemble", *MINING):
+    if mode in ("dino_ensemble", "dino_boxes", "dino_geometry", *MINING):
         return VotingClassifier(
             [("fusion", linear), ("motion", trees)], voting="soft", weights=[7, 3]
         )
@@ -144,7 +145,10 @@ def benchmark_dino(args):
     if args.holdout is None:
         raise ValueError("Reserve a fold with --holdout for the DINOv2 development benchmark")
     extra = getattr(args, "extra_negatives", None)
-    available = MINING if extra else MODES
+    track_path = getattr(args, "tracks", None)
+    if extra and track_path:
+        raise ValueError("Use tracking and negative mining in separate experiments")
+    available = ROAD_MODES if track_path else MINING if extra else MODES
     modes = (args.mode,) if args.mode else available
     if not set(modes) <= set(available):
         raise ValueError(f"Mode must be one of {', '.join(available)}")
@@ -166,7 +170,7 @@ def benchmark_dino(args):
         pool = NegativePool.load(extra, cache) if extra else None
 
         def fit_model(mode, mask, fold=None):
-            x, y = features[mask], targets[mask]
+            x, y = matrices.get(mode, features)[mask], targets[mask]
             if pool is not None:
                 seed = classifier("dino_ensemble").fit(x, y) if mode == "dino_hard" else None
                 selected, sources, ends = pool.select(ids[mask], seed)
@@ -193,6 +197,11 @@ def benchmark_dino(args):
                     )
             return classifier(mode).fit(x, y)
 
+        matrices = {}
+        if track_path:
+            args.events.emit("activity", "Deriving relative movement and expansion")
+            agents = agent_features(read_tracks(track_path, cache))
+            matrices = {key: road_features(key, features, agents) for key in modes}
         saved.update(fit=fit_model, targets=targets, horizons=horizons, folds=folds)
 
         def score(fold, train, validation):
@@ -218,9 +227,10 @@ def benchmark_dino(args):
                     )
                     return fit_model(current, mask)
 
-                threshold = calibrate_inner(features, targets, horizons, folds, train, fit_inner)
+                matrix = matrices.get(mode, features)
+                threshold = calibrate_inner(matrix, targets, horizons, folds, train, fit_inner)
                 model = fit_model(mode, train, fold)
-                scores = model.predict_proba(features[validation])[:, 1]
+                scores = model.predict_proba(matrix[validation])[:, 1]
                 results[mode][fold] = (threshold, scores)
                 counts = classification_metrics(
                     targets[validation], horizons[validation], scores, threshold

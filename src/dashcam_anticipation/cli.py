@@ -153,7 +153,7 @@ def benchmark_arguments(command: argparse.ArgumentParser) -> None:
 def replay(args: argparse.Namespace) -> None:
     bundle = joblib.load(args.model)
     mode, model = bundle["mode"], bundle["model"]
-    if mode.startswith("dino_"):
+    if mode.startswith("dino_") or mode in ("boxes_only", "geometry_only"):
         from .dino import replay_dino
 
         points = replay_dino(args, bundle)
@@ -241,6 +241,7 @@ def main() -> None:
     command.add_argument(
         "--extra-negatives", type=Path, help="Compare diverse and hard negative windows"
     )
+    command.add_argument("--tracks", type=Path, help="Compare vehicle and geometry models")
     command.set_defaults(run=benchmark_dino)
 
     command = subparsers.add_parser("benchmark-neural", help="Evaluate three neural heads")

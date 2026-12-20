@@ -149,8 +149,10 @@ def encode_dino(args):
 @torch.inference_mode()
 def replay_dino(args, bundle):
     """Encode each frame once at 4 Hz, scoring four half-second-spaced frames per tick."""
+    from .geometry import ROAD_MODES, agent_features, road_features
     from .neural import select_device
     from .probes import feature_matrix
+    from .tracking import VehicleDetector, associate
 
     if bundle["encoder_sha256"] != WEIGHTS_SHA256:
         raise ValueError("Replay checkpoint does not match the model's feature encoder")
@@ -164,6 +166,11 @@ def replay_dino(args, bundle):
     encoder = load_encoder(args.checkpoint, device)
     times = [tick / ticks_per_second for tick in range(ticks)]
     samples = sample_frames(args.video, times, size=SIZE)
+    detector = None
+    if bundle["mode"] in ROAD_MODES:
+        detector = VehicleDetector(device)
+        vehicle_samples = sample_frames(args.video, times, size=(320, 568))
+        boxes = []
     points, previous = [], None
     for start in range(0, ticks, 12):
         frames = np.stack(list(islice(samples, 12)))
@@ -172,6 +179,13 @@ def replay_dino(args, bundle):
             tokens = torch.cat([previous, tokens])
         indices = np.arange(history, len(tokens))[:, None] - lags
         features = feature_matrix(describe(tokens, indices))
+        if detector is not None:
+            boxes.extend(detector(np.stack(list(islice(vehicle_samples, 12)))))
+            windows = np.stack(
+                [associate(boxes[i - history : i + 1]) for i in range(history, len(boxes))]
+            )
+            features = road_features(bundle["mode"], features, agent_features(windows))
+            boxes = boxes[-history:]
         scores = bundle["model"].predict_proba(features)[:, 1]
         for tick, score in enumerate(scores, start=max(history, start)):
             points.append({"timestamp_s": times[tick], "score": float(score)})
