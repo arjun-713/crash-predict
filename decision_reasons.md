@@ -165,3 +165,13 @@ The dashboard records sampled batch loss, source IDs, cutoff times and epoch-lev
 ### What do the video and the interactive threshold show?
 
 **Answer.** The video follows sampled training windows when available. In review mode it shows context leading up to an out-of-fold prediction. The explorer uses a separate, saved snapshot from the latest development comparison. Moving its threshold recalculates outcomes locally and leaves the model files and training settings unchanged. The comparison export rejects partial cohorts and reserved sources. This lets us inspect false alarms without drawing new examples from the old test fold. [Dashboard guide](README.md#watch-training-live)
+
+## 9. Early stopping and regularization
+
+### How did we choose when to stop without tuning on the evaluation clips?
+
+**Answer.** On each of the four development runs, we divided the 900 training videos into 720 fitting sources and 180 stopping sources, stratified by label. We monitored binary cross-entropy for up to 15 epochs, allowing three epochs without an improvement of at least 0.0001. We then restarted from the same initialization and fitted all 900 training sources for the selected number of epochs. The 300 outer validation sources only entered scoring after refitting. The dashboard's epoch curves for these runs describe the inner split. The saved checkpoints include the inner source IDs and loss histories.
+
+### Did the GRU benefit?
+
+**Answer.** The original fixed ten-epoch GRU reached 0.6502 mean AP. The early-stopped GRU chose epochs 1, 1, 3 and 1 and reached **0.6899** mean AP and **0.6800** AP at 1.5 seconds. Adding 30% input dropout and increasing AdamW weight decay from 0.0001 to 0.01 selected epochs 2, 3, 1 and 1 and reached 0.6668 mean AP. We prefer the first stopping recipe for the GRU. The new training loop also shuffles batches differently, and the regularization run changes two settings together, so the scores cannot isolate every effect. [Training code](src/dashcam_anticipation/sequence.py) · [GRU results](runs/gru-dev/metrics.json)

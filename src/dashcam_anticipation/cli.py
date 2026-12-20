@@ -123,6 +123,12 @@ def benchmark_dino(args: argparse.Namespace) -> None:
     run(args)
 
 
+def benchmark_sequence(args: argparse.Namespace) -> None:
+    from .sequence import benchmark_sequence as run
+
+    run(args)
+
+
 def benchmark_neural(args: argparse.Namespace) -> None:
     from .neural import train_and_evaluate
 
@@ -229,6 +235,17 @@ def main() -> None:
     command.add_argument("--seed", type=int, default=42)
     command.set_defaults(run=benchmark_neural)
 
+    command = subparsers.add_parser(
+        "benchmark-sequence", help="Select an early stopping epoch inside each training fold"
+    )
+    benchmark_arguments(command)
+    command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
+    command.add_argument("--epochs", type=int, default=15)
+    command.add_argument("--patience", type=int, default=3)
+    command.add_argument("--batch-size", type=int, default=32)
+    command.add_argument("--seed", type=int, default=42)
+    command.set_defaults(run=benchmark_sequence)
+
     command = subparsers.add_parser("compare", help="Compare models on identical evaluation rows")
     command.add_argument("--predictions", type=Path, nargs="+", required=True)
     command.add_argument("--output", type=Path, required=True)
@@ -263,6 +280,7 @@ def main() -> None:
         "encode",
         "benchmark",
         "benchmark-neural",
+        "benchmark-sequence",
         "encode-dino",
         "benchmark-dino",
         "compare",
