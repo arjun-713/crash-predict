@@ -1,7 +1,7 @@
 """Compare frozen DINOv2 features with fold-local preprocessing and alert calibration."""
 
 import json
-from functools import partial
+from dataclasses import dataclass
 
 import joblib
 import numpy as np
@@ -13,7 +13,7 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from .evaluation import benchmark_cache, classification_metrics, early_threshold, write_json
 
 
-def calibrate_inner(features, targets, horizons, folds, train, make_model):
+def calibrate_inner(features, targets, horizons, folds, train, fit_model):
     """Estimate the operating point without accessing the outer validation labels."""
     available = np.unique(folds[train])
     if len(available) < 2:
@@ -22,12 +22,13 @@ def calibrate_inner(features, targets, horizons, folds, train, make_model):
     for inner in available:
         fit = train & (folds != inner)
         evaluate = train & (folds == inner) & (horizons == 1500)
-        model = make_model().fit(features[fit], targets[fit])
+        model = fit_model(fit)
         scores[evaluate] = model.predict_proba(features[evaluate])[:, 1]
     return early_threshold(targets[train], horizons[train], scores[train])
 
 
 MODES = ("dino_spatial", "dino_motion", "dino_fusion", "dino_ensemble")
+MINING = ("dino_diverse", "dino_hard")
 SPATIAL_DIM = 768
 
 
@@ -91,19 +92,62 @@ def classifier(mode):
         return trees
     if mode == "dino_fusion":
         return linear
-    if mode == "dino_ensemble":
+    if mode in ("dino_ensemble", *MINING):
         return VotingClassifier(
             [("fusion", linear), ("motion", trees)], voting="soft", weights=[7, 3]
         )
     raise ValueError(f"Unknown DINOv2 mode {mode}")
 
 
+@dataclass
+class NegativePool:
+    ids: np.ndarray
+    features: np.ndarray
+    endpoints: np.ndarray
+
+    @classmethod
+    def load(cls, path, reference):
+        with np.load(path, allow_pickle=False) as extra:
+            ids = extra["ids"]
+            keys, counts = np.unique(ids, return_counts=True)
+            expected = np.unique(reference["ids"][reference["targets"] == 0])
+            if (
+                not np.array_equal(keys, expected)
+                or not np.all(counts == 4)
+                or np.any(extra["targets"] != 0)
+                or np.any(extra["horizons"] != 0)
+                or extra["weights"].item() != reference["weights"].item()
+            ):
+                raise ValueError(
+                    "Expected four extra windows per development negative from the same encoder"
+                )
+            order = np.lexsort((extra["endpoints"], ids))
+            ends = extra["endpoints"][order].reshape(-1, 4)
+            if not np.all(np.diff(ends, axis=1) > 0):
+                raise ValueError("Repeated or invalid mining endpoint")
+            return cls(keys, feature_matrix(extra)[order].reshape(len(keys), 4, -1), ends)
+
+    def select(self, training_ids, ranker=None):
+        # Filter *before* scoring, including during every inner calibration fit.
+        eligible = np.isin(self.ids, training_ids)
+        x = self.features[eligible]
+        if ranker is None:
+            chosen = np.tile([0, 3], (len(x), 1))
+        else:
+            scores = ranker.predict_proba(x.reshape(-1, x.shape[-1]))[:, 1].reshape(-1, 4)
+            chosen = np.argsort(-scores, axis=1, kind="stable")[:, :2]
+        at = np.arange(len(x))[:, None], chosen
+        return x[at].reshape(-1, x.shape[-1]), self.ids[eligible], self.endpoints[eligible][at]
+
+
 def benchmark_dino(args):
     if args.holdout is None:
         raise ValueError("Reserve a fold with --holdout for the DINOv2 development benchmark")
-    modes = (args.mode,) if args.mode else MODES
-    if not set(modes) <= set(MODES):
-        raise ValueError(f"Mode must be one of {', '.join(MODES)}")
+    extra = getattr(args, "extra_negatives", None)
+    available = MINING if extra else MODES
+    modes = (args.mode,) if args.mode else available
+    if not set(modes) <= set(available):
+        raise ValueError(f"Mode must be one of {', '.join(available)}")
     if args.refit and (args.fold is not None or args.refit not in modes):
         raise ValueError("Refitting requires all development folds and a benchmarked mode")
     manifest = json.loads(args.splits.read_text())
@@ -118,7 +162,38 @@ def benchmark_dino(args):
         horizons = cache["horizons"]
         features = feature_matrix(cache)
         settings["encoder_sha256"] = str(cache["weights"].item())
-        saved.update(features=features, targets=targets, horizons=horizons, folds=folds)
+        ids = cache["ids"]
+        pool = NegativePool.load(extra, cache) if extra else None
+
+        def fit_model(mode, mask, fold=None):
+            x, y = features[mask], targets[mask]
+            if pool is not None:
+                seed = classifier("dino_ensemble").fit(x, y) if mode == "dino_hard" else None
+                selected, sources, ends = pool.select(ids[mask], seed)
+                # Replace only the two duplicate copies of each midpoint. Keep equal source weight.
+                keep = (targets == 1) | (horizons == 1500)
+                if len(selected) != int((mask & ~keep).sum()):
+                    raise ValueError("Missing training negatives or repeated source windows")
+                x = np.vstack([features[mask & keep], selected])
+                y = np.concatenate([targets[mask & keep], np.zeros(len(selected), dtype=y.dtype)])
+                if fold is not None:
+                    args.events.emit(
+                        "mining",
+                        "Selected normal driving windows",
+                        fold=fold,
+                        model=mode,
+                        source=str(sources[0]),
+                        endpoint_s=float(ends[0, 0]),
+                        candidates=4 * len(sources),
+                        selected=len(selected),
+                    )
+                    write_json(
+                        args.output / f"fold{fold}-{mode}-windows.json",
+                        dict(zip(sources.tolist(), ends.tolist(), strict=True)),
+                    )
+            return classifier(mode).fit(x, y)
+
+        saved.update(fit=fit_model, targets=targets, horizons=horizons, folds=folds)
 
         def score(fold, train, validation):
             for mode in modes:
@@ -131,12 +206,33 @@ def benchmark_dino(args):
                     train_windows=int(train.sum()),
                     val_windows=int(validation.sum()),
                 )
-                threshold = calibrate_inner(
-                    features, targets, horizons, folds, train, partial(classifier, mode)
-                )
-                model = classifier(mode).fit(features[train], targets[train])
+
+                def fit_inner(mask, current=mode, outer=fold):
+                    args.events.emit(
+                        "calibration",
+                        "Fitting inner training split",
+                        model=current,
+                        fold=outer,
+                        train_windows=int(mask.sum()),
+                        val_windows=int((train & ~mask).sum()),
+                    )
+                    return fit_model(current, mask)
+
+                threshold = calibrate_inner(features, targets, horizons, folds, train, fit_inner)
+                model = fit_model(mode, train, fold)
                 scores = model.predict_proba(features[validation])[:, 1]
                 results[mode][fold] = (threshold, scores)
+                counts = classification_metrics(
+                    targets[validation], horizons[validation], scores, threshold
+                )
+                args.events.emit(
+                    "threshold",
+                    "Checked early alerts",
+                    model=mode,
+                    fold=fold,
+                    threshold=threshold,
+                    classification=counts["1500"],
+                )
                 joblib.dump(
                     {"model": model, "mode": mode, "threshold": threshold, **settings},
                     args.output / f"fold{fold}-{mode}.joblib",
@@ -160,7 +256,7 @@ def benchmark_dino(args):
         if args.refit == mode:
             threshold = early_threshold(y, h, scores)
             args.events.emit("activity", "Refitting selected model on all development videos")
-            model = classifier(mode).fit(saved["features"], saved["targets"])
+            model = saved["fit"](mode, np.ones(len(saved["targets"]), dtype=bool))
             joblib.dump(
                 {"model": model, "mode": mode, "threshold": threshold, **settings},
                 args.output / f"development-{mode}.joblib",

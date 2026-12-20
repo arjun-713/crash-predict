@@ -208,11 +208,17 @@ def main() -> None:
     command.add_argument("--output", type=Path, required=True)
     command.add_argument("--device", choices=("auto", "mps", "cuda", "cpu"), default="auto")
     command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
+    command.add_argument(
+        "--negatives", action="store_true", help="Cache extra normal windows for mining"
+    )
     command.set_defaults(run=encode_dino)
 
     command = subparsers.add_parser("benchmark-dino", help="Compare DINOv2 classifiers")
     benchmark_arguments(command)
     command.add_argument("--refit", help="Also fit the named model on all development videos")
+    command.add_argument(
+        "--extra-negatives", type=Path, help="Compare diverse and hard negative windows"
+    )
     command.set_defaults(run=benchmark_dino)
 
     command = subparsers.add_parser("benchmark-neural", help="Evaluate three neural heads")

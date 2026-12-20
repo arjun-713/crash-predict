@@ -137,3 +137,19 @@ At 1.5 seconds we caught 478 of 600 events and flagged 251 of 600 normal clips. 
 ### Which mistakes should we investigate next?
 
 **Answer.** Start with the 186 normal clips flagged by both models and the 56 events both missed at matched recall. Review development footage to distinguish recurring traffic situations from camera or sampling artifacts. Test any hard-negative mining inside training folds, then measure alerts per hour on continuous normal footage and lead time on unseen events. Record new data, model, threshold and deployment decisions here. [Project plan](PLAN.md)
+
+## 7. Testing more normal driving footage
+
+### Did hard-negative mining reduce false alarms?
+
+**Answer.** No. We kept the original DINOv2 ensemble. Training previously repeated the same midpoint three times per normal source, so we tested whether replacing the two duplicates with different footage would help. We cached four additional windows at 15%, 32%, 68% and 85% of each of the 600 normal development recordings. This gave us 2,400 candidates without adding new source videos.
+
+The diverse variant took the first and last candidates. The hard-negative variant trained an initial ensemble on the current training split and took the two highest-scoring candidates from each training source. Every inner calibration split repeated that procedure using only its own training videos. We kept three windows per source, the same class balance, and the original validation windows. The saved outer selections each contain 450 normal training sources and exclude the validation and reserved folds.
+
+| Normal training windows | Mean AP | AP at 1.5 s | False alarms at 80% early recall | Accuracy at that cutoff |
+|---|---:|---:|---:|---:|
+| Repeated midpoint | 0.7858 | 0.7607 | 252 / 600 | 69.00% |
+| Midpoint and two fixed times | 0.7520 | 0.6992 | 303 / 600 | 64.75% |
+| Midpoint and two hard examples | 0.7395 | 0.6813 | 332 / 600 | 62.33% |
+
+The result also held with thresholds fitted inside each training split. The original ensemble made 251 false alarms, the diverse variant made 302 and the hard-negative variant made 331. Our validation negatives all come from the midpoint, so this comparison leaves open whether extra windows help on continuous drives. We should measure that separately before deciding which sampling strategy to use there. [Comparison](runs/comparison-v3.json) · [Inner calibration](runs/mining-dev/inner-calibration.json)

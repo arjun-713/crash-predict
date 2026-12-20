@@ -63,7 +63,12 @@ def test_inner_calibration_excludes_outer_sources():
     features = np.column_stack([folds, np.repeat([0.7, 0.8, 0.9, 0.1], 6)])
     y = np.tile([0, 1], 12)
     h = np.tile(np.repeat(HORIZONS_MS, 2), 4)
-    assert calibrate_inner(features, y, h, folds, folds != 3, Spy) == 0.7
+    assert (
+        calibrate_inner(
+            features, y, h, folds, folds != 3, lambda mask: Spy().fit(features[mask], y[mask])
+        )
+        == 0.7
+    )
 
 
 def test_dino_benchmark_and_refit(tmp_path):
@@ -126,3 +131,23 @@ def test_dino_benchmark_and_refit(tmp_path):
     args.holdout = 3
     with pytest.raises(ValueError, match="development-only"):
         benchmark_dino(args)
+
+
+def test_negative_mining_ranks_only_training_sources():
+    from dashcam_anticipation.probes import NegativePool
+
+    class Ranker:
+        def predict_proba(self, x):
+            assert x[:, 0].tolist() == [0.1, 0.8, 0.3, 0.9]
+            return np.column_stack([1 - x[:, 0], x[:, 0]])
+
+    pool = NegativePool(
+        np.array(["training", "validation"]),
+        np.array([[[0.1], [0.8], [0.3], [0.9]], [[1.0]] * 4]),
+        np.array([[6, 12, 28, 34], [7, 14, 26, 33]]),
+    )
+    x, ids, ends = pool.select(["training"], Ranker())
+    assert ids.tolist() == ["training"]
+    assert ends.tolist() == [[34, 12]]
+    assert x[:, 0].tolist() == [0.9, 0.8]
+    assert pool.select(["training"])[2].tolist() == [[6, 34]]

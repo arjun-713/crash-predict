@@ -41,6 +41,19 @@ def load_encoder(path: Path, device: torch.device):
     return model.eval().to(device)
 
 
+def decode_negatives(recording):
+    """Decode four alternative windows without traversing the entire recording."""
+    duration = video_duration(recording.video_path)
+    ends = [duration * fraction for fraction in (0.15, 0.32, 0.68, 0.85)]
+    frames = []
+    for end in ends:
+        if end < OFFSETS[0]:
+            raise ValueError(f"{recording.video_id}: insufficient history for mining")
+        times = [round(end - offset, 9) for offset in OFFSETS]
+        frames.extend(sample_frames(recording.video_path, times, size=SIZE))
+    return recording, ends, np.stack(frames), np.arange(len(frames)).reshape(len(ends), -1)
+
+
 def decode(recording):
     duration = video_duration(recording.video_path)
     if recording.event is not None and recording.event > duration:
@@ -86,6 +99,10 @@ def encode_dino(args):
     if set(folds) != {r.video_id for r in recordings} or args.holdout not in folds.values():
         raise ValueError("Check source IDs and reserved fold in the split manifest")
     recordings = [r for r in recordings if folds[r.video_id] != args.holdout]
+    if args.negatives:
+        recordings = [r for r in recordings if r.target == 0]
+    decoder = decode_negatives if args.negatives else decode
+    stage = "Encoding normal driving windows" if args.negatives else "Encoding DINOv2 frames"
     device = select_device(args.device)
     args.events.emit("activity", "Loading DINOv2 ViT-S/14", device=str(device))
     encoder = load_encoder(args.checkpoint, device)
@@ -93,17 +110,20 @@ def encode_dino(args):
     with ThreadPoolExecutor(max_workers=3) as pool:
         # Bound decoded frames in memory even when the GPU is slower than the decoder.
         for start in range(0, len(recordings), 24):
-            for rec, ends, frames, indices in pool.map(decode, recordings[start : start + 24]):
+            for rec, ends, frames, indices in pool.map(decoder, recordings[start : start + 24]):
                 tokens = encode_frames(encoder, frames, device)
                 for name, values in describe(tokens, indices).items():
                     columns.setdefault(name, []).append(values)
-                for h, end in zip(HORIZONS_MS, ends, strict=True):
+                for h, end in zip(
+                    [0] * len(ends) if args.negatives else HORIZONS_MS, ends, strict=True
+                ):
                     rows.append((rec.video_id, h, end, rec.target))
-                index = len(rows) // len(HORIZONS_MS)
+                index = len(rows) // len(ends)
                 if index == 1 or index % 10 == 0 or index == len(recordings):
                     args.events.emit(
                         "progress",
-                        "Encoding DINOv2 frames",
+                        stage,
+                        endpoint_s=ends[-1],
                         current=index,
                         total=len(recordings),
                         device=str(device),
