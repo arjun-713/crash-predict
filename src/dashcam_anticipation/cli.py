@@ -283,6 +283,11 @@ def main() -> None:
     command.add_argument("--patience", type=int, default=5)
     command.add_argument("--batch-size", type=int, default=256)
     command.add_argument("--seed", type=int, default=42)
+    command.add_argument(
+        "--prune",
+        action="store_true",
+        help="Prune at three quarters of training and compare with random removal",
+    )
     command.set_defaults(run=benchmark_growth)
 
     command = subparsers.add_parser("compare", help="Compare models on identical evaluation rows")

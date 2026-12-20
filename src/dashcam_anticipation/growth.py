@@ -8,6 +8,7 @@ from torch import nn
 from .evaluation import benchmark_cache, classification_metrics, early_threshold, horizon_metrics
 from .neural import select_device
 from .probes import feature_matrix
+from .pruning import KEEP_MASS, MIN_WIDTH, PRUNE_WIDTHS, prune
 from .sequence import inner_split
 
 WIDTHS = {"mlp16": 16, "mlp128": 128, "mlp_grow": 16}
@@ -24,6 +25,15 @@ class GrowingHead(nn.Module):
         self.blocks = nn.ModuleList([self.block(width)])
         self.bias = nn.Parameter(torch.zeros(()))
         self.dropout = nn.Dropout(0.3)
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint):
+        """Restore a compact classifier from its per-block widths and CPU tensors."""
+        sizes = checkpoint["block_widths"]
+        model = cls(len(checkpoint["mean"]), sizes[0])
+        model.blocks.extend(model.block(n) for n in sizes[1:])
+        model.load_state_dict(checkpoint["state_dict"])
+        return model.eval()
 
     def block(self, width):
         return nn.Sequential(nn.Linear(self.dim, width), nn.ReLU(), nn.Linear(width, 1, bias=False))
@@ -72,6 +82,9 @@ def plateau(losses, last_growth, patience):
 
 def fit_head(args, mode, fold, data, train, outer, device):
     ids, horizons, endpoints, features, y = data
+    pruning = mode in PRUNE_WIDTHS
+    prune_after = args.epochs * 3 // 4 if pruning else args.epochs
+    pruning_log = {}
     seed = args.seed + fold
     fit, tune = inner_split(ids, y, train, 42 + fold)
     common = {"model": mode, "fold": fold, "epochs": args.epochs}
@@ -99,15 +112,22 @@ def fit_head(args, mode, fold, data, train, outer, device):
 
         x, valid = inputs(mask), inputs(evaluate)
         labels = torch.tensor(y[mask], dtype=torch.float32, device=device)
-        model = GrowingHead(x.shape[1], WIDTHS[mode]).to(device)
+        unit_ids = None
+        width = PRUNE_WIDTHS[mode] if pruning else WIDTHS[mode]
+        model = GrowingHead(x.shape[1], width).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=0.01)
         if selecting:
             truth = torch.tensor(y[tune], dtype=torch.float32)
             probe = np.flatnonzero((horizons[tune] == 1500) & (y[tune] == 1))[0]
             source = np.flatnonzero(tune)[probe]
         else:
-            selected = int(np.argmin(losses)) + 1
-            milestones = {mode: selected, mode + "_10": 10, mode + "_last": args.epochs}
+            start = prune_after if pruning else 0
+            selected = start + int(np.argmin(losses[start:])) + 1
+            milestones = {mode: selected, mode + "_last": args.epochs}
+            if pruning:
+                milestones[mode + "_before"] = prune_after
+            else:
+                milestones[mode + "_10"] = 10
             args.events.emit(
                 "activity",
                 f"Refitting all training sources · selected epoch {selected}",
@@ -117,6 +137,18 @@ def fit_head(args, mode, fold, data, train, outer, device):
         for epoch in range(1, args.epochs + 1):
             if epoch in schedule:
                 model.grow(optimizer)
+            if epoch == prune_after + 1:
+                phase = "inner" if selecting else "refit"
+                record = prune(model, optimizer, x, seed if mode == "mlp_grow_random" else None)
+                unit_ids = record["unit_ids"]
+                pruning_log[phase] = record
+                args.events.emit(
+                    "prune",
+                    f"Pruned {phase} network from {record['before']} to {record['after']} neurons",
+                    **common,
+                    epoch=epoch,
+                    width=model.width,
+                )
             model.train()
             running = torch.zeros((), device=device)
             batches = torch.randperm(len(x), generator=rng).split(args.batch_size)
@@ -140,6 +172,8 @@ def fit_head(args, mode, fold, data, train, outer, device):
                                 "mode": mode,
                                 "epoch": epoch,
                                 "width": model.width,
+                                "block_widths": [block[0].out_features for block in model.blocks],
+                                "unit_ids": unit_ids,
                                 "growth_epochs": [n for n in schedule if n <= epoch],
                                 "mean": torch.tensor(scaler.mean_),
                                 "scale": torch.tensor(scaler.scale_),
@@ -167,15 +201,16 @@ def fit_head(args, mode, fold, data, train, outer, device):
                         classification=early,
                         width=model.width,
                         network=model.snapshot(valid[probe]),
+                        unit_ids=unit_ids,
                         source=str(ids[source]),
                         endpoint_s=float(endpoints[source]),
                         target=1,
                         probe_score=float(scores[probe]),
                     )
                 if (
-                    mode == "mlp_grow"
+                    mode in ("mlp_grow", "mlp_grow_prune", "mlp_grow_random")
                     and model.width < MAX_WIDTH
-                    and epoch < args.epochs
+                    and epoch < prune_after
                     and plateau(losses, schedule[-1] - 1 if schedule else 0, args.patience)
                 ):
                     schedule.append(epoch + 1)
@@ -188,6 +223,7 @@ def fit_head(args, mode, fold, data, train, outer, device):
                     )
     details = {
         "growth_epochs": schedule,
+        "pruning": pruning_log,
         "selected_epoch": selected,
         "inner_loss": losses,
         "inner_sources": np.unique(ids[tune]).tolist(),
@@ -198,10 +234,12 @@ def fit_head(args, mode, fold, data, train, outer, device):
 def benchmark_growth(args):
     if args.holdout is None or args.epochs <= 10 or min(args.batch_size, args.patience) < 1:
         raise ValueError("Reserve a fold, use >10 epochs and positive batch size and patience")
-    if args.mode and args.mode not in WIDTHS:
-        raise ValueError(f"Choose one of {tuple(WIDTHS)}")
-    modes = (args.mode,) if args.mode else tuple(WIDTHS)
-    outputs = [name + suffix for name in modes for suffix in ("", "_10", "_last")]
+    available = PRUNE_WIDTHS if args.prune else WIDTHS
+    if args.mode and args.mode not in available:
+        raise ValueError(f"Choose one of {tuple(available)}")
+    modes = (args.mode,) if args.mode else tuple(available)
+    baseline = "_before" if args.prune else "_10"
+    outputs = [name + suffix for name in modes for suffix in ("", baseline, "_last")]
     device = select_device(args.device)
     settings = {
         "epochs": args.epochs,
@@ -212,6 +250,11 @@ def benchmark_growth(args):
         "learning_rate": LR,
         "selection": {},
     }
+
+    if args.prune:
+        settings["prune_after"] = args.epochs * 3 // 4
+        settings["keep_mass"] = KEEP_MASS
+        settings["min_width"] = MIN_WIDTH
 
     def get_scorer(cache, targets):
         data = cache["ids"], cache["horizons"], cache["endpoints"], feature_matrix(cache), targets
@@ -226,6 +269,9 @@ def benchmark_growth(args):
                     f"{detail['selected_epoch']}",
                     flush=True,
                 )
+                if args.prune:
+                    record = detail["pruning"]["refit"]
+                    print(f"Refit width {record['before']} -> {record['after']}", flush=True)
                 yield from results.items()
 
         return score

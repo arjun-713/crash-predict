@@ -252,3 +252,36 @@ For each method and seed we set the cutoff on pooled development scores to catch
 **Answer.** No. The growing model reached 128 neurons in every run. All 12 inner selections favored a checkpoint before the first expansion. The full-length growing network made slightly fewer false alarms on average than it did at epoch 10, but a fixed 16-neuron network trained equally long did slightly better on average. The fixed 128-neuron head at epoch 10 beat our reference on one seed and tied it on another. Its advantage did not persist across seeds. We kept the existing scene ensemble. A future comparison needs independent footage and a locked cutoff.
 
 [Implementation](src/dashcam_anticipation/growth.py) · [Main run](runs/comparison-v5.json) · [Seed 142](runs/growth-142/compare.json) · [Seed 242](runs/growth-242/compare.json)
+
+## 14. Can we remove neurons without increasing false alarms?
+
+### Which neurons did we remove and why?
+
+**Answer.** After epoch 45 of 60, we ranked each hidden neuron by its mean absolute contribution to the output logit across fitting windows. For ReLU units this equals the mean activation multiplied by the absolute output weight. We kept the smallest set accounting for 90% of that total, with a floor of 16 neurons. This rule considers how often a neuron activates as well as the size of its outgoing weight. It can undervalue a neuron that responds only to a rare hazard. We chose the 90% budget before running the experiment.
+
+We physically removed rows, columns and the corresponding AdamW state. Surviving neurons retained their optimizer history and had 15 epochs to adapt. A control removed random neurons to exactly the same width. Another model started at 128 and used the same contribution rule without growing. We stopped all further growth at the pruning boundary.
+
+### How did we prevent leakage?
+
+**Answer.** We reused section 13's source splits, optimizer, frozen encoder, seed offsets and minibatches. The 720 fitting sources determined the inner ranking. The 180 inner validation sources determined growth timing and the best epoch from 46 through 60. On each 900-source refit we recomputed importance using only those 900 sources. The diagram therefore shows a potentially different width from the refitted model. The 300 outer sources supplied only evaluation scores. We verified identical epoch 45 predictions between the two growing arms before removal. Fold 4 remained excluded.
+
+### What happened at the same training duration and recall?
+
+**Answer.** The primary comparison uses epoch 60 in all neural arms. Each seed's pooled development threshold caught 480 of 600 events at 1.5 seconds. Smaller false alarm counts are better. AP and width are means across the three seeds and four development folds. These runs reuse the same videos and do not constitute an independent test.
+
+| Classifier | Mean hidden width | Mean AP | AP at 1.5 s | False alarms per 600, seeds 42 / 142 / 242 | Mean false alarms |
+|---|---:|---:|---:|---|---:|
+| Grow only | 128 | 0.7818 | 0.7515 | 258 / 262 / 265 | 261.7 |
+| Grow then prune by contribution | 57 | 0.7811 | 0.7509 | 257 / 271 / 265 | 264.3 |
+| Grow then remove at random | 57 | 0.7776 | 0.7479 | 268 / 264 / 255 | 262.3 |
+| Start at 128 and prune | 110.9 | 0.7806 | 0.7499 | 257 / 277 / 267 | 267.0 |
+| Fixed 128 | 128 | 0.7816 | 0.7512 | 262 / 266 / 273 | 267.0 |
+| Current DINOv2 ensemble | — | 0.7858 | 0.7607 | 252 (deterministic) | 252.0 |
+
+The contribution rule removed 55.5% of the growing head's hidden neurons on average, leaving 38 to 70. It kept all of the first 32 in every refit but only 21 of the 768 units added in the last expansion across the 12 refits. New units started with zero output weights and trained for fewer epochs, which may partly explain this pattern. The savings apply to the classifier alone. We did not measure end-to-end latency or change the video encoder.
+
+### Should we switch models?
+
+**Answer.** Keep the DINOv2 ensemble. The smaller growing head produced one fewer false alarm than growth alone on the first seed, nine more on the second and the same count on the third. The random control achieved fewer false alarms on average but lower early AP. We found no consistent improvement in false alarms from pruning. The selected post-pruning checkpoints for contribution-based removal averaged 268 false alarms. The selected random control varied considerably across seeds (245, 279, 249).
+
+[Pruning code](src/dashcam_anticipation/pruning.py) · [Main comparison](runs/comparison-v6.json) · [Seed 142](runs/prune-142/compare.json) · [Seed 242](runs/prune-242/compare.json)
