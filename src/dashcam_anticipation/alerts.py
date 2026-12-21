@@ -89,41 +89,65 @@ def select_sources(recordings, folds, holdout, per_class, seed):
     return selected
 
 
+def replay_bundle(models, mode, fold, folds, holdout):
+    prefix = "replay-" if mode == "vjepa2_scene" else ""
+    bundle = joblib.load(models / f"{prefix}fold{fold}-{mode}.joblib")
+    if bundle["mode"] != mode:
+        raise ValueError("Unexpected replay model")
+    if mode == "vjepa2_scene" and (
+        bundle["validation_fold"] != fold
+        or bundle["reserved_fold"] != holdout
+        or bundle["source_folds"] != folds
+        or fold == holdout
+    ):
+        raise ValueError("Fusion model and source folds differ")
+    return bundle
+
+
 def evaluate_alerts(args):
     from .dino import load_encoder, replay_dino
     from .neural import select_device
 
     manifest = json.loads(args.splits.read_text())
-    metrics = json.loads((args.models / "metrics.json").read_text())
     folds = manifest["folds"]
-    if folds != metrics["source_folds"] or args.holdout != metrics["reserved_fold"]:
-        raise ValueError("Model and source folds differ")
+    fusion = args.mode == "vjepa2_scene"
+    if not fusion:
+        metrics = json.loads((args.models / "metrics.json").read_text())
+        if folds != metrics["source_folds"] or args.holdout != metrics["reserved_fold"]:
+            raise ValueError("Model and source folds differ")
     selected = select_sources(
         read_recordings(args.data), folds, args.holdout, args.per_class, args.seed
     )
     device = select_device(args.device)
     encoder = load_encoder(args.checkpoint, device)
-    rows, bundles = [], {}
+    replay, extra = replay_dino, {}
+    if fusion:
+        from .foundation import load_video_encoder
+        from .fusion import replay_fusion
+
+        replay = replay_fusion
+        extra["video_encoder"] = load_video_encoder("vjepa2", args.weights_dir, device)
+    rows, strict_rows, bundles = [], [], {}
     args.output.mkdir(parents=True, exist_ok=True)
     for i, rec in enumerate(selected, 1):
         fold = folds[rec.video_id]
         if fold not in bundles:
-            bundles[fold] = joblib.load(args.models / f"fold{fold}-dino_ensemble.joblib")
+            bundles[fold] = replay_bundle(args.models, args.mode, fold, folds, args.holdout)
         bundle = bundles[fold]
-        if bundle["mode"] != "dino_ensemble":
-            raise ValueError("Expected a DINOv2 ensemble")
         duration = video_duration(rec.video_path)
         if rec.event and rec.event > duration:
             raise ValueError(f"{rec.video_id}: event outside video")
         start = time.perf_counter()
-        points = replay_dino(
+        points = replay(
             SimpleNamespace(video=rec.video_path, device=args.device),
             bundle,
             encoder=encoder,
             end=rec.event,
+            **extra,
         )
         elapsed = time.perf_counter() - start
         row = dict(
+            mode=args.mode,
             id=rec.video_id,
             fold=fold,
             event=rec.event,
@@ -135,6 +159,9 @@ def evaluate_alerts(args):
         )
         write_json(args.output / f"{rec.video_id}.json", {**row, "points": points})
         rows.append(row)
+        if fusion:
+            cut = bundle["strict_threshold"]
+            strict_rows.append({**row, "threshold": cut, **annotate(points, cut, rec.event)})
         args.events.emit(
             "progress",
             "Scoring pre-event and normal footage",
@@ -156,6 +183,8 @@ def evaluate_alerts(args):
         "summary": summarize(rows),
         "rows": rows,
     }
+    if fusion:
+        report["strict"] = {"rows": strict_rows, "summary": summarize(strict_rows)}
     write_json(args.output / "report.json", report)
     print(json.dumps(report["summary"], indent=2))
 

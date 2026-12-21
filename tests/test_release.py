@@ -190,3 +190,56 @@ def test_fusion_cutoffs_use_only_early_positives_and_normal_midpoints():
     horizons = np.tile([500, 1000, 1500], 4)
     scores = np.array([1, 1, 0.6, 1, 1, 0.7, 0, 0, 0.5, 0, 0, 0.8])
     assert cutoffs(labels, horizons, scores) == {"threshold": 0.5, "strict_threshold": 0.7}
+
+
+def test_fusion_replay_rejects_wrong_validation_fold_or_manifest(tmp_path):
+    import joblib
+
+    from dashcam_anticipation.alerts import replay_bundle
+
+    folds = {"a": 0, "b": 1, "c": 4}
+    bundle = {
+        "mode": "vjepa2_scene",
+        "validation_fold": 0,
+        "reserved_fold": 4,
+        "source_folds": folds,
+    }
+    path = tmp_path / "replay-fold0-vjepa2_scene.joblib"
+    joblib.dump(bundle, path)
+    assert replay_bundle(tmp_path, "vjepa2_scene", 0, folds, 4) == bundle
+    with pytest.raises(ValueError, match="folds differ"):
+        replay_bundle(tmp_path, "vjepa2_scene", 0, {**folds, "a": 1}, 4)
+    joblib.dump({**bundle, "validation_fold": 1}, path)
+    with pytest.raises(ValueError, match="folds differ"):
+        replay_bundle(tmp_path, "vjepa2_scene", 0, folds, 4)
+
+
+@pytest.mark.parametrize("event", [3.0, 3.01])
+def test_fusion_sampling_stops_before_event(monkeypatch, event):
+    pytest.importorskip("torch")
+    from dashcam_anticipation import fusion
+
+    sampled = []
+
+    def batches(path, grid, size):
+        sampled.append(grid)
+        return iter(())
+
+    monkeypatch.setattr(fusion, "video_duration", lambda _: 10.0)
+    monkeypatch.setattr(fusion, "frame_batches", batches)
+    bundle = {
+        "encoder_sha256": fusion.dino.WEIGHTS_SHA256,
+        "video_sha256": fusion.BACKBONES["vjepa2"][3],
+    }
+    fusion.replay_fusion(
+        SimpleNamespace(video="example.mp4", device="cpu"),
+        bundle,
+        encoder=object(),
+        video_encoder=object(),
+        end=event,
+    )
+    assert len(sampled) == 2
+    for stream in sampled:
+        assert stream.min() >= 0
+        assert event - 0.25 <= stream.max() < event
+        np.testing.assert_array_equal(stream[:, -1], np.arange(2, event, 0.25))

@@ -43,12 +43,29 @@ def fit_fusion(args):
     groups = np.array([folds[s] for s in ids])
     scores = np.full(len(y), np.nan)
     thresholds = {}
+    args.output.mkdir(parents=True, exist_ok=True)
+    provenance = {
+        "mode": "vjepa2_scene",
+        "encoder_sha256": dino.WEIGHTS_SHA256,
+        "video_sha256": BACKBONES["vjepa2"][3],
+    }
     for fold in np.unique(groups):
         train = groups != fold
         inner = teacher_scores(x, y, groups, train)
         thresholds[int(fold)] = cutoffs(y[train], h[train], inner)
         fit = classifier("dino_fusion").fit(x[train], y[train])
         scores[~train] = fit.predict_proba(x[~train])[:, 1]
+        joblib.dump(
+            {
+                **provenance,
+                **thresholds[int(fold)],
+                "model": fit,
+                "validation_fold": int(fold),
+                "reserved_fold": args.holdout,
+                "source_folds": folds,
+            },
+            args.output / f"replay-fold{fold}-vjepa2_scene.joblib",
+        )
     refit = cutoffs(y, h, scores)
     report = {
         "thresholds_by_outer_fold": thresholds,
@@ -64,9 +81,7 @@ def fit_fusion(args):
     write_json(args.output / "inner-calibration.json", report)
     bundle = {
         "model": classifier("dino_fusion").fit(x, y),
-        "mode": "vjepa2_scene",
-        "encoder_sha256": dino.WEIGHTS_SHA256,
-        "video_sha256": BACKBONES["vjepa2"][3],
+        **provenance,
         **refit,
     }
     joblib.dump(bundle, args.output / "development-vjepa2_scene.joblib")
@@ -91,13 +106,15 @@ def frame_batches(path, grid, size, batch=4):
 
 
 @torch.inference_mode()
-def replay_fusion(args, bundle, *, encoder=None, video_encoder=None, progress=None):
+def replay_fusion(args, bundle, *, encoder=None, video_encoder=None, progress=None, end=None):
     if (
         bundle["encoder_sha256"] != dino.WEIGHTS_SHA256
         or bundle["video_sha256"] != BACKBONES["vjepa2"][3]
     ):
         raise ValueError("Fusion encoder weights differ from the fitted model")
-    endpoints = np.arange(8, ceil(video_duration(args.video) * 4)) / 4
+    duration = video_duration(args.video)
+    stop = duration if end is None else min(end, duration)
+    endpoints = np.arange(8, ceil(stop * 4)) / 4
     if not len(endpoints):
         raise ValueError("Fusion needs a recording longer than 2 seconds.")
     device = select_device(args.device)

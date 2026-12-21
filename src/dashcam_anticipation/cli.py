@@ -356,7 +356,11 @@ def main() -> None:
     command = subparsers.add_parser(
         "evaluate-alerts", help="Evaluate sustained alerts on out-of-fold recordings"
     )
-    command.add_argument("--models", type=Path, default=Path("runs/dino-dev"))
+    command.add_argument(
+        "--mode", choices=("dino_ensemble", "vjepa2_scene"), default="dino_ensemble"
+    )
+    command.add_argument("--weights-dir", type=Path, default=Path("runs"))
+    command.add_argument("--models", type=Path)
     command.add_argument("--data", type=Path, default=Path("data/nexar"))
     command.add_argument("--splits", type=Path, default=Path("runs/folds.json"))
     command.add_argument("--holdout", type=int, default=4)
@@ -366,7 +370,7 @@ def main() -> None:
     )
     command.add_argument("--checkpoint", type=Path, default=Path("runs/dinov2_vits14_pretrain.pth"))
     command.add_argument("--device", default="auto")
-    command.add_argument("--output", type=Path, default=Path("runs/alerts"))
+    command.add_argument("--output", type=Path)
     command.set_defaults(run=evaluate_alerts)
 
     command = subparsers.add_parser(
@@ -428,6 +432,12 @@ def main() -> None:
     if args.command == "dashboard":
         args.run(args)
         return
+    if args.command == "evaluate-alerts":
+        fusion = args.mode == "vjepa2_scene"
+        args.models = args.models or Path("runs/vjepa2-dev" if fusion else "runs/dino-dev")
+        args.output = args.output or Path("runs/fusion-alerts" if fusion else "runs/alerts")
+        if fusion and args.output.resolve() == Path("runs/alerts").resolve():
+            parser.error("Choose a separate output directory for fusion replays")
     args.events = RunEvents(getattr(args, "events", None), args.command)
     try:
         args.events.emit("start", "Command started", output=str(args.output))
