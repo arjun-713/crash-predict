@@ -158,3 +158,51 @@ Both intervals include zero. The two-span classifier’s 22 fewer false alarms c
 The strongest result at the specified horizon was 230 correct decisions. We needed 285, leaving 55 additional errors to fix. We tested 46 configurations under four cutoff rules, then evaluated the two locked finalists and the reference in one pass. More selection on these same 300 videos would make the reported score less trustworthy. We retained the difficult videos, the original lead time and the balanced labels. Fold 4 has already informed previous reporting and cannot establish independent generalization.
 
 The next substantive experiment needs a new source of evidence. Collect more independent ego-vehicle near misses and difficult normal maneuvers, separate by drive and camera, and reserve a fresh test cohort before fitting. Evaluate a trainable video backbone with those extra sources, and measure false alerts per hour on continuous drives before any consideration of driving use. Neither of these new clip classifiers has been validated for that purpose.
+
+## How did we adapt the winning Kaggle solution?
+
+[Paul Endresen’s write-up](https://3lc.ai/nexar-dashcam-kaggle-challenge/) and [training code](https://github.com/paulendresen/Nexar-Challenge-with-3LC) suggested two separate questions. Does changing the sampled moments improve our existing video representation? Can we fine-tune his MViT-V2-S architecture on the Mac? We kept those experiments separate so a change of encoder could not explain the sampling comparison.
+
+### Which examples changed?
+
+The 1.5-second cutoff precedes the human alert on 321 of 600 development events. Those examples are valid under the competition objective. We retained every evaluation example and tested the human alert as training information only. We left original videos and labels intact. An early segment of an event video is a presumed negative and can still contain a hazard. We require its endpoint to precede the alert by at least three seconds and require a complete input window. We never use impact or aftermath as training context.
+
+| Training policy | Positive weight | Negative weight |
+|---|---|---|
+| Fixed | Three original endpoints, equally weighted | Normal midpoint |
+| Diverse | 75% fixed, 25% random lead between 0.5 and 1.5 seconds | Half midpoint, half random normal |
+| Within drive | Same as diverse | Two thirds early footage from event videos, one third diverse normal |
+| Alert only | Random endpoint between alert and event, with an impact margin | Same as within drive |
+| Hybrid | Half diverse positives, half alert positives | Same as within drive |
+
+For alerts lasting at least 0.5 seconds we exclude the last quarter second, as in the winner’s approach. For shorter alerts we keep a margin of 1/60 second or the entire alert duration if shorter. Zero-duration warnings cannot supply alert positives. A balanced class prior and constant total training weight keep regularization comparable. The 2:1 negative ratio is our interpretation of the winner’s extra emphasis on within-video examples. His frame distribution and manual exclusions differ from ours. We did not discard high-confidence errors.
+
+### How did we test sampling separately from architecture?
+
+The [sampler](src/dashcam_anticipation/alert_sampling.py) uses seed 42 to encode one extra clip per eligible training category per source. V-JEPA 2 stays frozen at eight frames over 1.875 seconds. This finite cache keeps the experiment affordable. Each source and all its extra windows belong to a single fold. We fit the scaler and classifier on the same training subset with matching weights. Neither timestamps nor source names enter the model.
+
+We compare the original logistic regression with a 64-unit GELU network trained for five epochs using AdamW at 0.0005, dropout 0.35 and batches of 128. Logistic regression uses the expected sampling weights. The neural network resamples 6,000 examples with replacement each epoch. Both small heads run on CPU. The video encoder uses MPS. Compare each variant to the fixed control for its own classifier. Report mean AP across folds and use the historical inner-fold 80% recall target for decisions at 1.5 seconds. The achieved outer recall may differ. The dashboard’s pooled threshold is exploratory. Fold 4 stays closed.
+
+### What did the sampling comparison show?
+
+The fixed control reproduced the earlier V-JEPA 2 predictions exactly. Every resampling policy ranked worse. At the inner-fold 80% recall cutoff, 1.5 seconds before the event:
+
+| Policy | Mean AP | Accuracy | Recall | FP | FN |
+|---|---:|---:|---:|---:|---:|
+| Fixed | **0.8155** | **71.00%** | 79.33% | **224** | 124 |
+| Diverse | 0.7870 | 68.58% | 79.50% | 254 | 123 |
+| Within drive | 0.7180 | 63.42% | 80.17% | 320 | 119 |
+| Alert only | 0.7115 | 61.50% | 79.83% | 341 | 121 |
+| Hybrid | 0.7162 | 62.08% | 79.50% | 332 | 123 |
+
+The paired comparison uses the same 1,200 development videos. The best variant, diverse, fixed 38 wrong decisions and broke 67 correct ones, a net loss of 2.42 percentage points with a bootstrap interval of −4.08 to −0.83. Within drive, alert only and hybrid lost 7.6 to 9.5 points. The neural head repeated the pattern: its fixed control reached 0.8134 mean AP, and every variant fell to 0.7941 or lower. The [audit](scripts/audit_sampling.py) verified all ten models across the 1,200 sources and reproduced every reported count.
+
+This experiment changes only the sampled moments. The encoder and classifier capacity stay fixed. That isolates the winner’s data strategy from his end-to-end MViT fine-tuning and 6,000-clip epochs. In this frozen-feature setting, the extra early and alert windows did not teach a more useful boundary. A likely reason is that presumed negatives from event videos still contain approaching-vehicle cues, so the classifier learns to associate them with the positive label. Resampling also moves the training distribution away from the fixed evaluation windows. We have not proven the mechanism. The result does not invalidate the winner’s approach, which trained the backbone and reviewed high-confidence errors.
+
+Keep fixed sampling for the frozen-feature pipeline. Do not promote any alert-aware refit. The MViT pilot stays a feasibility check; a fair test of the winner’s recipe needs end-to-end fine-tuning with a larger clip budget.
+
+### What changes for the transformer?
+
+The [MViT runner](src/dashcam_anticipation/mvit_study.py) starts from Kinetics-400 weights to avoid overlap with Nexar-trained checkpoints. It fine-tunes all blocks on 16 letterboxed frames over two seconds, drawing fresh times for every sample. Each draw chooses an alert, early or ordinary clip with probabilities 1/2, 1/3 and 1/6, then samples a source uniformly within that group. Training uses binary cross-entropy, AdamW, a backbone learning rate of 0.00001, a head rate of 0.0003 and gradient clipping at 1. The fixed 0.5 validation cutoff is uncalibrated. The MViT run checks feasibility separately from the nested comparison.
+
+A synthetic MPS forward and backward pass took about 6.3 seconds per batch of two after warmup. At that rate 6,000 clips would take over five hours for computation alone, before decoding, optimizer updates, validation or thermal throttling. We started with a small real-data pilot. We added resumable checkpoints so an interruption need not lose hours of training. See [reproduction instructions](README.md#alert-aware-sampling-and-mvit).

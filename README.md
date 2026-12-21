@@ -220,3 +220,38 @@ For offline analysis of a new MP4, use either saved research model. The output c
 .venv/bin/dashcam replay --model runs/tuning/guarded.joblib --device mps \
   --video path/to/new.mp4 --output runs/guarded-replay.json
 ```
+
+## Alert-aware sampling and MViT
+
+This study adapts [Paul Endresen’s first-place approach](https://3lc.ai/nexar-dashcam-kaggle-challenge/). See [the sampling decisions](decision.md#how-did-we-adapt-the-winning-kaggle-solution) for the experimental controls. On frozen V-JEPA 2 features, every resampling policy ranked below the fixed control (mean AP 0.7115–0.7870 versus 0.8155); the [negative result](decision.md#what-did-the-sampling-comparison-show) is recorded in the decision log. Both paths use development folds 0–3 only.
+
+### Compare training examples
+
+Start from the full benchmark’s `runs/folds.json`, `runs/vjepa2.npz` and pretrained weights. Repeating the encode command after interruption reuses completed batches of 24 recordings. The comparison validates the cached endpoints, labels, source order and checkpoint identity. Remove or move stale batches before re-encoding if the footage changes.
+
+```sh
+.venv/bin/python scripts/alert_study.py encode --device mps
+.venv/bin/python scripts/alert_study.py compare
+.venv/bin/dashcam compare --predictions runs/alert-study/predictions.csv \
+  --operating-points --output runs/alert-study/comparison.json \
+  --dashboard-data runs/alert-study/review.json
+.venv/bin/dashcam dashboard --port 8767 --review runs/alert-study/review.json
+```
+
+Open [the sampling review](http://127.0.0.1:8767/) after starting that dashboard. Each model has 3,600 validation scores. The interactive cutoff uses pooled development scores for exploration. Use `runs/alert-study/metrics.json` for the reported results, which calibrate the cutoff separately inside each training split. Each model also has an NPZ with inner and outer predictions and a joblib refit for research. These refits use the short V-JEPA 2 input and do not replace the upload models.
+
+### Fine-tune a video transformer
+
+The pilot checks decoding, full-backbone gradient updates, validation and saving. It draws 24 training clips and validates on six normal and six event videos. Its metrics cannot establish model quality. Torchvision downloads generic Kinetics-400 weights on first use. Run the pilot separately from feature extraction to limit unified memory use.
+
+```sh
+.venv/bin/python scripts/train_mvit.py --pilot --device mps
+```
+
+For a longer experiment, the following starts five epochs on one development split with all 300 validation sources. Expect hours per epoch on an M5 Air. Select a different validation fold with `--fold 1`, `2` or `3`. Change the budget with `--samples` and `--epochs`.
+
+```sh
+.venv/bin/python scripts/train_mvit.py --fold 0 --samples 6000 --epochs 5 --batch 2 --device mps
+```
+
+Add `--resume` to the same command after an interruption. The runner saves the latest model, optimizer and random states every 100 batches and after validation. It writes training draws and validation scores for each epoch under `runs/mvit-finetune-0/`. Pilot artifacts use `runs/mvit-pilot-0/`. A new fit needs a fresh output directory. Use `--output` to keep a separate run. All stages emit progress to `runs/training.jsonl`.
