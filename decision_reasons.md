@@ -362,3 +362,7 @@ We introduced the stricter rule after inspecting the first replay. Its cutoff us
 **Answer.** Yes. The fusion fit now saves a separate bundle for each outer fold. Each includes the validation fold, reserved fold, source assignments and both thresholds learned inside the training folds. Replay verifies those assignments, starts at 2 seconds, scores every quarter second and stops before the annotated event. The player continues to use the all-development refit for new uploads.
 
 We ran an MPS integration check with one event and one normal recording per development fold. The recall-targeted rule caught one of four events and flagged four of four normal videos. The stricter rule caught one of four and flagged one of four. These eight clips verify both scoring paths and expose failures. The sample is too small to compare reliability with the 160-recording DINOv2 study. The [audit](scripts/audit.py) checks both cohorts separately, including every timestamp, alert and summary count.
+
+## 18. What changed when we optimized accuracy?
+
+**Answer.** The [accuracy decision log](decision.md) records the 46 configurations, four threshold rules, two frozen finalists and paired results on the reused fold. The accuracy-first classifier reduced false alarms while missing more events. Neither gain was conclusive, so we kept the original player default. The new models remain available through the replay command.

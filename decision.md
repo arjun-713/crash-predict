@@ -2,6 +2,10 @@
 
 This log continues the [original model decisions](decision_reasons.md). The goal is at least 95% accuracy **1.5 seconds before an event** on balanced, unseen sources. The unit is a single video at a single horizon. A positive is a collision or near miss. False alerts and misses both count as errors. AP measures ranking and cannot substitute for accuracy.
 
+## Did we reach 95%?
+
+**No.** The highest accuracy 1.5 seconds before an event was **76.67%** on the 300-video reused holdout. The accuracy-first model made four more correct decisions than the original while missing 18 additional events. The recall-focused model made one more correct decision with the same number of missed events. We kept the existing player default. [Holdout results and uncertainty](#what-happened-on-the-300-video-holdout) · [Development comparisons](#what-did-the-development-results-show)
+
 ## What did we know before this round?
 
 The previous V-JEPA 2 + DINOv2 classifier had 71.50% development accuracy, 79.17% recall and 0.8217 mean AP. Its final refit, at a previously fixed cutoff of 0.3953285003561049, scored 226/300 (75.33%) on fold 4. It caught 123 of 150 events and flagged 47 of 150 normal clips. A 95% score there would require at least 285 correct decisions, or 59 fewer errors. That holdout has already been seen in prior reporting. Fresh drives are needed for independent confirmation.
@@ -121,3 +125,36 @@ The accuracy-only recipe missed more positives in both groups. The intervention 
 Run the [accuracy workflow](README.md#accuracy-study) after the main benchmark. The [feature extractor](src/dashcam_anticipation/context.py) preserves the pre-event endpoint. The [selection code](src/dashcam_anticipation/tuning.py) uses six pair fits and four triple fits per configuration, reusing a pair only to score the two folds it excluded. The [neural comparison](src/dashcam_anticipation/regional.py) uses three initializations for each fit. The logistic and SVM heads use CPU. Video feature extraction and the neural heads use MPS on this Mac. The RBF comparison uses a vectorized kernel matrix for speed. We checked its margins against a direct SVM on a small test problem. The [tests](tests/test_tuning.py) also check the temporal grids, source isolation, tied thresholds and regional pooling.
 
 The original study is preserved separately. The new joblib files are local research artifacts. The replay command accepts either one for new videos. It uses complete history for each tick, with the first score at 3.75 seconds for both selected models. Local playback does not constitute a study of false warnings per hour.
+
+## What happened on the 300-video holdout?
+
+All predictions below came from models and cutoffs frozen before this comparison. The original classifier reproduced the prior confusion matrix exactly. The [audit](scripts/audit_tuning.py) verified 552 development confusion matrices, all three holdout model hashes and the holdout counts at all three horizons. All 46 tests passed. The two new classifiers also produced timestamped scores on a local MP4 using the Mac GPU.
+
+| Model at 1.5 seconds | TP | FP | TN | FN | Accuracy | Precision | Recall | F1 | False-positive rate |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original fusion | 123 | 47 | 103 | 27 | 75.33% | 72.35% | 82.00% | 76.88% | 31.33% |
+| Two spans, accuracy first | 105 | 25 | 125 | 45 | 76.67% | 80.77% | 70.00% | 75.00% | 16.67% |
+| Four classifiers, recall constrained | 123 | 46 | 104 | 27 | 75.67% | 72.78% | 82.00% | 77.12% | 30.67% |
+
+| Model | Accuracy at 0.5 s | Accuracy at 1 s | Accuracy at 1.5 s | AP at 0.5 s | AP at 1 s | AP at 1.5 s | Mean AP |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original fusion | 77.00% | 77.33% | 75.33% | 0.8263 | 0.8104 | 0.7854 | 0.8074 |
+| Two spans | 73.00% | 76.33% | 76.67% | 0.8261 | 0.8420 | 0.8384 | 0.8355 |
+| Four classifiers | 76.00% | 77.67% | 75.67% | 0.8305 | 0.8287 | 0.8200 | 0.8264 |
+
+### How much of the apparent improvement could be sampling noise?
+
+We paired each candidate’s decision with the original decision on the same video. We drew 10,000 bootstrap samples with replacement within each class, retaining 150 positives and 150 negatives per sample. The intervals describe the change in accuracy at 1.5 seconds for these fixed classifiers. They do not capture model-selection uncertainty, new driving conditions or any correlation between recordings from the same drive.
+
+| Candidate | Original errors fixed | New errors | Net correct | Accuracy gain | Approximate 95% interval for gain |
+|---|---:|---:|---:|---:|---:|
+| Two spans | 29 | 25 | +4 | +1.33 percentage points | −3.00 to +6.00 points |
+| Four classifiers | 13 | 12 | +1 | +0.33 percentage points | −3.00 to +3.67 points |
+
+Both intervals include zero. The two-span classifier’s 22 fewer false alarms came with 18 more misses. Its better ranking and precision are useful for reviewing clips, but the chosen operating point sacrifices too much sensitivity to replace the original. The four-classifier average preserved recall and removed one net false alarm while requiring a second, longer video input. We have too little evidence of an improvement to justify switching the default.
+
+### Why end this round below the target?
+
+The strongest result at the specified horizon was 230 correct decisions. We needed 285, leaving 55 additional errors to fix. We tested 46 configurations under four cutoff rules, then evaluated the two locked finalists and the reference in one pass. More selection on these same 300 videos would make the reported score less trustworthy. We retained the difficult videos, the original lead time and the balanced labels. Fold 4 has already informed previous reporting and cannot establish independent generalization.
+
+The next substantive experiment needs a new source of evidence. Collect more independent ego-vehicle near misses and difficult normal maneuvers, separate by drive and camera, and reserve a fresh test cohort before fitting. Evaluate a trainable video backbone with those extra sources, and measure false alerts per hour on continuous drives before any consideration of driving use. Neither of these new clip classifiers has been validated for that purpose.
