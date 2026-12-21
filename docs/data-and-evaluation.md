@@ -16,7 +16,7 @@ The loader consumes the Kaggle CSV and MP4 layout. It requires `id,target,time_o
 
 ## Model selection and final evaluation
 
-We used fold 4 once for the initial ResNet-18 test. Keep passing `--holdout 4` during development. Each development model trains on three of folds 0–3 and evaluates on the fourth. The comparison command requires identical source assignments, reserved fold, and labeled evaluation windows across methods. Compare mean AP and AP at 1.5 seconds, and inspect per-fold variability. The selected fusion model was refit on folds 0–3 for local MP4s. A new independent test requires fresh labeled sources.
+We first used fold 4 for ResNet-18 and later evaluated the original fusion model and the [locked accuracy study](../decision.md) on this same split. Keep passing `--holdout 4` during development. Each development model trains on three of folds 0–3 and evaluates on the fourth. The comparison command requires identical source assignments, reserved fold, and labeled evaluation windows across methods. Compare mean AP and AP at 1.5 seconds, and inspect per-fold variability. The selected fusion model was refit on folds 0–3 for local MP4s. A new independent test requires fresh labeled sources.
 
 The first neural benchmark uses fixed-epoch AdamW and binary cross-entropy with a frozen ImageNet encoder. It records the seed, device, epochs, and batch size. Model scores on curated windows measure ranking. Operational false-alert rate and alert lead time require separate evaluation on complete recordings.
 

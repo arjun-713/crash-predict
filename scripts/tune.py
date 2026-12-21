@@ -31,6 +31,8 @@ def main():
     args = parser.parse_args()
     root = Path("runs")
     folder = root / "tuning"
+    if (folder / "locked.json").exists():
+        parser.error("This run is locked. Preserve runs/tuning before starting another study.")
     folder.mkdir(exist_ok=True)
     meta, groups, blocks = load_inputs(root, args.context)
     y, h = meta["targets"], meta["horizons"]

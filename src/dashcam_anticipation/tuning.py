@@ -140,6 +140,18 @@ LONG = {
     "change": ((*FUSION, "long", "change"), 1000, "logit"),
     "spread": ((*FUSION, "long", "spread"), 1000, "logit"),
     "long_rbf": ((*FUSION, "long"), 1.0, "rbf"),
+    "spans_weak": (("video", "long"), 300, "logit"),
+    "spans_strong": (("video", "long"), 2500, "logit"),
+    "spans_unit": (("video", "long"), 1000, "unit"),
+    "spans_early": (("video", "long"), 1000, "weighted"),
+    "road_video": (("video", "road"), 1000, "logit"),
+    "road_weak": ((*FUSION, "road"), 300, "logit"),
+    "road_strong": ((*FUSION, "road"), 2500, "logit"),
+    "road_unit": ((*FUSION, "road"), 1000, "unit"),
+    "road_early": ((*FUSION, "road"), 1000, "weighted"),
+    "recent_early": ((*FUSION, "late"), 1000, "weighted"),
+    "center_early": ((*FUSION, "center"), 1000, "weighted"),
+    "spread_early": ((*FUSION, "long", "spread"), 1000, "weighted"),
 }
 
 
@@ -235,6 +247,9 @@ def rank(y, h, scores, min_recall):
 
 NEURAL = ("region_mean", "region_attention")
 BLENDS = {
+    "spans_blend": ("two_spans", "spans_early", "spans_unit"),
+    "road_blend": ("road_unit", "road_early", "region_attention"),
+    "early_blend": ("both_early", "recent_early", "road_early", "center_early"),
     "kernel_blend": ("rbf", "original"),
     "duration_blend": ("original", "long_scene"),
     "regional_blend": ("region_attention", "both_scene"),

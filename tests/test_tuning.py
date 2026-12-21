@@ -101,3 +101,26 @@ def test_bootstrap_counts_sources_corrected_and_lost():
     assert result["corrected"] == 2 and result["regressed"] == 1
     assert result["delta"] == 0.25
     assert paired_change(y, y, y)["interval"] == [0, 0]
+
+
+def test_replay_grids_match_training_history_for_every_candidate():
+    pytest.importorskip("torch")
+    from dashcam_anticipation.tuned_replay import inputs, sampling_grids
+    from dashcam_anticipation.tuning import BLENDS, LONG, NEURAL
+
+    for name in [*BASE, *LONG, *NEURAL, *BLENDS]:
+        heads = BLENDS.get(name, (name,))
+        keys = inputs(heads)
+        ends, grids = sampling_grids(5, keys)
+        assert ends[-1] == 4.75
+        assert set(grids)
+        extended = any(k in LONG or k in NEURAL for k in heads)
+        assert ("context" in grids) == extended
+        assert ends[0] == (3.75 if extended else 2.0)
+        for stream, (grid, _) in grids.items():
+            np.testing.assert_array_equal(grid[:, -1], ends)
+            assert grid.min() >= 0
+            span = {"context": 3.75, "scene": 1.5}.get(stream, 1.875)
+            np.testing.assert_allclose(grid[:, -1] - grid[:, 0], span)
+    with pytest.raises(ValueError, match="too short"):
+        sampling_grids(3.75, {"long"})

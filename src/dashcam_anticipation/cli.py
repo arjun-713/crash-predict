@@ -177,11 +177,16 @@ def benchmark_arguments(command: argparse.ArgumentParser) -> None:
 
 def replay(args: argparse.Namespace) -> None:
     bundle = joblib.load(args.model)
-    mode, model = bundle["mode"], bundle["model"]
-    if mode.startswith("dino_") or mode in ("boxes_only", "geometry_only", "vjepa2_scene"):
+    tuned = "heads" in bundle and "policy" in bundle
+    mode = f"{bundle['name']}_{bundle['policy']}" if tuned else bundle["mode"]
+    if tuned or mode.startswith("dino_") or mode in ("boxes_only", "geometry_only", "vjepa2_scene"):
         from .dino import replay_dino
 
-        if mode == "vjepa2_scene":
+        if tuned:
+            from .tuned_replay import replay_tuned
+
+            points = replay_tuned(args, bundle)
+        elif mode == "vjepa2_scene":
             from .fusion import replay_fusion
 
             points = replay_fusion(args, bundle)
@@ -210,7 +215,7 @@ def replay(args: argparse.Namespace) -> None:
     points = []
     for timestamp, frames in windows_at(args.video, endpoints):
         feature = describe_window(frames)[mode]
-        score = float(model.predict_proba(feature.reshape(1, -1))[0, 1])
+        score = float(bundle["model"].predict_proba(feature.reshape(1, -1))[0, 1])
         points.append({"timestamp_s": timestamp, "score": score})
     write_json(args.output, {"video": args.video.name, "mode": mode, "points": points})
     print(f"Wrote {len(points)} offline scores to {args.output}")

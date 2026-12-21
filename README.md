@@ -2,9 +2,9 @@
 
 Given the last few seconds of a road-facing video, can a model anticipate a collision or near miss? This project trains and compares models on Nexar footage, then replays complete recordings to reveal missed events and false warnings.
 
-**Offline research only.** The best clip ranker was V-JEPA 2 + DINOv2, with **0.8217 mean average precision** on 1,200 development videos. Its cutoff, estimated inside training folds, caught 475 of 600 events at 1.5 seconds and flagged 217 of 600 normal midpoints. A separate 160-recording DINOv2 replay exposed frequent errors. Model scores are uncalibrated. Do not use this application to guide driving.
+**Offline research only.** The original benchmark’s best clip ranker was V-JEPA 2 + DINOv2, with **0.8217 mean average precision** on 1,200 development videos. Its cutoff, estimated inside training folds, caught 475 of 600 events at 1.5 seconds and flagged 217 of 600 normal midpoints. A separate 160-recording DINOv2 replay exposed frequent errors. Model scores are uncalibrated. Do not use this application to guide driving.
 
-[All 56 configurations](docs/results.md) · [Decision log](decision_reasons.md) · [Evaluation protocol](docs/data-and-evaluation.md) · [Project status](PLAN.md)
+[Accuracy tuning](decision.md) · [Original 56 configurations](docs/results.md) · [Decision log](decision_reasons.md) · [Evaluation protocol](docs/data-and-evaluation.md) · [Project status](PLAN.md)
 
 ## Open an existing run
 
@@ -196,3 +196,27 @@ For labeled data, the following commands use each recording’s out-of-fold clas
 ```
 
 For a matched 160-recording fusion study, use `--per-class 20` with the same default seed and write to `runs/fusion-alerts`. The eight-video check verifies the replay pipeline only. Neither study measures normal driving exposure on independent trips.
+
+## Accuracy study
+
+[Decision log for the accuracy study](decision.md) covers the subsequent 46 configurations and four cutoff policies. These experiments save their own classifiers under `runs/tuning/`. The player and the original 56-row dashboard comparison stay on their existing models.
+
+On a fresh full build, run these steps in order. The evaluation step freezes both development-selected models before opening the previously used holdout. It will refuse to repeat a completed holdout comparison. The final audit rechecks the saved counts and model hashes without refitting.
+
+```sh
+.venv/bin/python scripts/encode_context.py --device mps
+.venv/bin/python scripts/tune.py --context --device mps
+.venv/bin/python scripts/evaluate_tuned.py --device mps
+.venv/bin/python scripts/audit_tuning.py
+```
+
+The full development report is `runs/tuning/full.json`. The model hashes and cutoffs are in `runs/tuning/locked.json`. The holdout report and source-level scores are in `runs/tuning/holdout.json` and `runs/tuning/holdout-scores.npz`. Treat this as a comparison on a reused split. Future tuning needs new independent test data.
+
+For offline analysis of a new MP4, use either saved research model. The output contains the frozen threshold, timestamped scores and sustained alerts. Use a video longer than 3.75 seconds. The first command prioritizes accuracy and the second targets 80% development recall.
+
+```sh
+.venv/bin/dashcam replay --model runs/tuning/accuracy.joblib --device mps \
+  --video path/to/new.mp4 --output runs/accuracy-replay.json
+.venv/bin/dashcam replay --model runs/tuning/guarded.joblib --device mps \
+  --video path/to/new.mp4 --output runs/guarded-replay.json
+```

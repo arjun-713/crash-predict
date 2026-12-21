@@ -16,7 +16,7 @@ The offline project asks whether a model can distinguish an approaching collisio
 
 ## Scope of the evidence
 
-Fold 4 was used for the original ResNet-18 test. Subsequent comparisons used folds 0–3. All 56 rows share development footage. Fresh labeled drives are needed for a final independent estimate of the selected model.
+The original 56 rows and the [accuracy study](decision.md) use folds 0–3 for development. Fold 4 has been used for ResNet-18, the original fusion model and a follow-up comparison of two locked candidates. Fresh labeled drives are needed for a final independent estimate of the selected model.
 
 The Kaggle training CSV has no verified camera, drive, weather or lighting identifiers. Exact duplicate detection cannot rule out related recordings. Night, rain, highway and urban comparisons require reliable metadata. Any transfer study on CCD or DoTA must first align ego involvement and event definitions.
 
