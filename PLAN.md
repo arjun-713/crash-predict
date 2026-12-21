@@ -1,28 +1,23 @@
-# Dashcam collision anticipation plan
+# Dashcam collision anticipation project status
 
-Train an ego-centric video model to rank impending collisions and near misses above normal driving. The main experiment is whether motion and longer temporal context help at the 1.5-second horizon while keeping false alerts low.
+The offline project asks whether a model can distinguish an approaching collision or near miss from normal driving, and how often a sustained alert arrives early enough to count. The [results table](docs/results.md) covers clip ranking. The [decision log](decision_reasons.md) records why we chose each method, what failed and how the replay study differs from ranking.
 
-## 1. Establish the baseline
+## Completed work
 
-- Run the Nexar loader and deterministic five-fold split at the source video level. Audit label counts, usable windows, and the latest sampled timestamp relative to impact. Record any missing videos or annotations before fitting models.
-- Extract 16 frames at 8 FPS. The starter projects the input to 96×96 with its aspect ratio preserved for fast CPU feature extraction. Benchmark RGB only, Lucas-Kanade flow only, and their combination with logistic regression. All three use the same source folds and endpoint policy.
-- Inspect out-of-fold errors by horizon. Save the metrics, split seed, and predictions so the next model can use exactly the same evaluation examples.
+| Stage | What we ran | Where to inspect it |
+|---|---|---|
+| Source and timestamp checks | 1,500 labeled sources, five stratified folds, three pre-event cutoffs, exact duplicate check | [Audit script](scripts/audit.py) and [protocol](docs/data-and-evaluation.md) |
+| Baselines | RGB, flow, their combination, frozen ResNet-18 heads and GRU | [Benchmark](docs/results.md) |
+| Spatial and motion features | DINOv2 scene and patch changes, hard-negative mining, tracking, vehicle geometry and attention | [Validation explorer](http://127.0.0.1:8765/) |
+| Network capacity | Fixed and growing heads, contribution-based and random pruning, three seeds | [Network visualizer](http://127.0.0.1:8765/#network) |
+| Temporal experiments | History length, last-block fine-tuning, exponential loss, smoothness, VideoMAE, V-JEPA 2 and student models | [Training code](src/dashcam_anticipation/video_benchmark.py) |
+| Selection | Compared 56 configurations and checkpoints, calibrated thresholds inside training folds, refit V-JEPA 2 + DINOv2 | [Fusion model](src/dashcam_anticipation/fusion.py) |
+| Offline review | 160 DINOv2 replays, eight fusion checks, both operating rules, local MP4 inference with either model, JSON export | [Replay player](http://127.0.0.1:8765/replay) |
 
-**First milestone.** Run the three feature modes on a labeled Nexar fold, produce AP at all three lead times, and replay a held-out positive and a held-out negative. Verify that no positive evaluation window includes impact footage.
+## Scope of the evidence
 
-## 2. Compare learned spatial and temporal strategies
+Fold 4 was used for the original ResNet-18 test. Subsequent comparisons used folds 0–3. All 56 rows share development footage. Fresh labeled drives are needed for a final independent estimate of the selected model.
 
-- Use a frozen ImageNet ResNet-18 to embed the same 16 sampled frames. Compare a linear classifier on the last frame, a linear classifier on the mean of all frames, and a forward-only GRU. The two linear heads test whether seeing more frames helps. The GRU adds ordering and model capacity. If it wins, add a capacity-matched pooled head or an order ablation before attributing the gain to temporal order.
-- Keep fold 4 reserved during model selection. Within folds 0–3, compare mean AP and AP at 1.5 seconds per fold, inspect false positives, and favor the simpler recipe when differences are small or inconsistent. Freeze the winner before evaluating fold 4.
-- After this comparison, try fine-tuning ResNet-18 and adding a flow stream. Keep endpoint and split policies fixed. Compare 1-, 2-, and 4-second histories and test exponential anticipation loss against binary cross-entropy. Mine hard negatives inside training folds and keep a buffer before the alert annotation.
-- If the smaller models plateau, compare a frozen VideoMAE, MViT, or V-JEPA2 backbone before attempting full fine-tuning. Match protocols before comparing published scores. [BADAS paper](https://arxiv.org/abs/2510.14876) · [BADAS 2.0 benchmark](https://www.nexar-ai.com/badas-20)
+The Kaggle training CSV has no verified camera, drive, weather or lighting identifiers. Exact duplicate detection cannot rule out related recordings. Night, rain, highway and urban comparisons require reliable metadata. Any transfer study on CCD or DoTA must first align ego involvement and event definitions.
 
-## 3. Evaluate alerts on complete recordings
-
-- Define a sustained-alert rule on held-out tuning videos. Count its delay when calculating lead time. Report recall alongside mean time to accident among detected events so missed events remain visible.
-- Report false-positive rate at a validation-selected threshold targeting 80% recall. Also report alerts per hour on representative continuous negative footage. The curated Nexar benchmark alone cannot estimate the latter.
-- Report slice counts for night, rain, urban, and highway where metadata is available. Investigate duplicate drives and group by drive or camera when a reliable identifier exists. For DoTA or CCD transfer tests, check ego involvement and align label definitions before comparing scores.
-
-## 4. Build an offline playback demo
-
-Show a recorded video alongside its score timeline, with clickable timestamps and the first sustained alert marked. Use held-out examples that include a correct early alert, a miss, and a false alert. Benchmark end-to-end decode and inference on the available hardware before any ONNX or edge performance claims. Keep the prototype on recorded footage while measuring reliability.
+The replay study exposed frequent false alerts and missed events. Before considering live use, lock the candidate and alert rule, measure them on independent long drives, report false episodes per hour by driving condition and include the delay between capture and alert. The current player is for recorded footage only.

@@ -14,7 +14,7 @@ This log explains the major decisions in the dashcam collision anticipation proj
 
 ### How did we split training, validation, and testing?
 
-**Answer.** We used five stratified folds of 300 source videos with seed 42. Every window from the same source stays in its fold, which prevents overlapping clips from appearing on both sides of a split. Each development model trains on 900 videos and validates on 300. We rotate the validation fold through folds 0–3 and reserve fold 4 from both supervised fitting and model selection. The final local run will train on the 1,200 development videos and evaluate once on the 300 reserved videos. The split groups by source ID. If we later obtain reliable drive IDs, we can check whether related recordings share a fold. [Evaluation protocol](docs/data-and-evaluation.md)
+**Answer.** We used five stratified folds of 300 source videos with seed 42. Every window from the same source stays in its fold, which prevents overlapping clips from appearing on both sides of a split. Each development model trains on 900 videos and validates on 300. We rotate the validation fold through folds 0–3 and reserve fold 4 from both supervised fitting and model selection. We used the 300 reserved videos once for the original ResNet experiment described below. Later model choices require fresh data for independent testing. The split groups by source ID. If we later obtain reliable drive IDs, we can check whether related recordings share a fold. [Evaluation protocol](docs/data-and-evaluation.md)
 
 ## 2. Inputs and training
 
@@ -285,3 +285,80 @@ The contribution rule removed 55.5% of the growing head's hidden neurons on aver
 **Answer.** Keep the DINOv2 ensemble. The smaller growing head produced one fewer false alarm than growth alone on the first seed, nine more on the second and the same count on the third. The random control achieved fewer false alarms on average but lower early AP. We found no consistent improvement in false alarms from pruning. The selected post-pruning checkpoints for contribution-based removal averaged 268 false alarms. The selected random control varied considerably across seeds (245, 279, 249).
 
 [Pruning code](src/dashcam_anticipation/pruning.py) · [Main comparison](runs/comparison-v6.json) · [Seed 142](runs/prune-142/compare.json) · [Seed 242](runs/prune-242/compare.json)
+
+## 15. Which temporal information actually helped?
+
+### Did a longer history or a different loss improve the GRU?
+
+**Answer.** We used frozen ResNet-18 features sampled at 4 Hz, a 64-unit forward GRU and a linear risk head. Each of the four outer fits used a fixed three-epoch AdamW schedule and a fold-specific seed. Windows of 4, 8 and 16 frames cover nominal histories of 1, 2 and 4 seconds. The elapsed time between the first and last frames is one tick shorter. Each output sees only the current and earlier frames.
+
+| Training objective and history | Mean AP | AP at 1.5 s | Normal clips flagged at 80% early recall |
+|---|---:|---:|---:|
+| Binary cross-entropy, 1 s | 0.7065 | 0.6903 | 319 |
+| Binary cross-entropy, 2 s | 0.7050 | 0.6915 | 316 |
+| Binary cross-entropy, 4 s | 0.7140 | 0.7035 | 310 |
+| Time-weighted, 2 s | 0.7009 | 0.6849 | 309 |
+| Time-weighted with smoothing, 2 s | 0.7011 | 0.6851 | 308 |
+
+For each positive output we multiplied the loss by exp(−seconds to event / 2), including the time between the cutoff and the event. Normal outputs kept weight 1. Smoothing added 0.1 times the mean squared change in consecutive sigmoid scores. Longer context led this comparison. The time weighting reduced false positives at the selected operating point while lowering AP across the full ranking. We kept plain cross-entropy as the reference. These small single-seed differences could change with a longer training schedule.
+
+### Did optical flow or tuning the encoder help?
+
+**Answer.** Adding the existing flow features to a regularized last-frame probe raised mean AP from 0.6884 to 0.6926. In a separate controlled comparison, tuning only ResNet-18’s final residual block raised mean AP from 0.6919 to 0.7050. Both arms used the same last-frame feature maps, initialized head, batches and fixed batch-normalization statistics. Caching the earlier layers let us run this comparison on the Mac without repeatedly decoding the training videos.
+
+### Why use two frozen video encoders?
+
+**Answer.** We wanted to measure whether pretrained video features added predictive information beyond the DINOv2 scene and patch changes. We used [VideoMAE Base](https://huggingface.co/MCG-NJU/videomae-base-finetuned-kinetics) with 16 frames at 224 pixels and the encoder of [V-JEPA 2 ViT-L](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256) with eight frames at 256 pixels. Both grids span the last 1.875 seconds ending at the prediction cutoff. We preserved aspect ratio with padding, used half precision on MPS and averaged the output tokens. Both models used the same fold-local scaler and regularized logistic classifier. The different input resolutions and frame counts limit architectural comparisons.
+
+We chose frozen encoders to fit local memory and keep the supervised comparison consistent across 900 fitting sources per fold. Full transformer fine-tuning and an attentive probe would change the training budget. We make no claim to reproduce a published challenge result. The [encoder loader](src/dashcam_anticipation/foundation.py) pins and verifies the pretrained files.
+
+### Did a small student learn from the larger teachers?
+
+**Answer.** Yes, with a sizable gap left. The student consumes the final ResNet embedding and the mean over eight frames at 4 Hz. It learned from equal parts hard labels and teacher probabilities. For each outer fit, teachers trained on two of the three fitting folds and scored the third in rotation. This kept each student target independent of its own label in the teacher fit. The hard-label student achieved 0.7001 mean AP. VideoMAE supervision raised this to 0.7176 and V-JEPA 2 supervision to 0.7132. Neither reached the respective teacher’s 0.7461 or 0.8155. We kept the larger model for offline analysis.
+
+## 16. Which model should we use?
+
+### Why change the recommendation from the DINOv2 ensemble?
+
+**Answer.** V-JEPA 2 plus DINOv2 led the [56 development configurations and checkpoints](docs/results.md). Its mean AP exceeded the previous ensemble in each outer fold. We concatenate the frozen temporal embedding and DINOv2 features before standardization and logistic regression. At a pooled development cutoff matching 480 of 600 events at 1.5 seconds, the combined model flagged 220 normal midpoints, compared with 252 for the old ensemble. V-JEPA 2 alone ranked slightly better at 1.5 seconds and remains a useful single-encoder alternative. We chose the combined model for overall ranking and fewer false positives at matched recall.
+
+| Model | AP at 0.5 s | AP at 1 s | AP at 1.5 s | Mean AP |
+|---|---:|---:|---:|---:|
+| DINOv2 ensemble | 0.8112 | 0.7856 | 0.7607 | 0.7858 |
+| VideoMAE + DINOv2 | 0.8043 | 0.7780 | 0.7546 | 0.7789 |
+| V-JEPA 2 | 0.8251 | 0.8199 | 0.8016 | 0.8155 |
+| V-JEPA 2 + DINOv2 | 0.8424 | 0.8246 | 0.7980 | 0.8217 |
+
+### How did we estimate errors when the cutoff must be chosen in advance?
+
+**Answer.** We selected a cutoff separately within each outer training set using cross-fitted scores. The recall policy targets 80% of positives at 1.5 seconds. The stricter policy uses the 95th percentile of normal midpoint scores. The metrics below pool the outer validation predictions after applying those locked cutoffs.
+
+| Fusion policy at 1.5 s | Correct alerts | Misses | False positives | True negatives | Accuracy | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Recall target | 475 | 125 | 217 | 383 | 71.5% | 68.6% | 79.2% | 73.5% |
+| Stricter | 193 | 407 | 31 | 569 | 63.5% | 86.2% | 32.2% | 46.8% |
+
+The [final refit](src/dashcam_anticipation/fusion.py) uses all 1,200 development videos and cutoffs of 0.3953 and 0.8182 estimated from development out-of-fold scores. These scores have no calibrated interpretation as crash probabilities. Fold 4 was already used in the original ResNet evaluation. We left it out and need fresh labeled drives for an independent test of this selection.
+
+## 17. What happened when we replayed full recordings?
+
+### Why do the results differ from a single prediction per clip?
+
+**Answer.** The [replay study](src/dashcam_anticipation/alerts.py) used the earlier DINOv2 ensemble. We randomly sampled 20 events and 20 normal recordings per development fold with seed 42 and used each source’s out-of-fold model. Each scoring window ended strictly before the event or the end of the normal video. We confirmed a warning on the third consecutive high reading at 4 Hz, including the half-second confirmation delay. Three low readings rearmed the detector. A new warning in the final 3.5 seconds counted as a detection. An earlier warning that persisted into that interval did not count again. This rule can miss persistent high scores. A normal video has many chances to generate a false alert.
+
+| DINOv2 rule | Events caught / 80 | Misses | Caught ≥1.5 s early | Mean lead when caught | Premature episodes | Normal videos flagged / 80 | False episodes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Recall target | 27 | 53 | 18 | 1.79 s | 123 | 73 | 245 |
+| Stricter | 18 | 62 | 10 | 1.66 s | 69 | 25 | 57 |
+
+We introduced the stricter rule after inspecting the first replay. Its cutoff uses only cross-fitted training negatives. The comparison remains exploratory because we evaluated both rules on the same recordings. The 0.814 hours of curated normal video cannot establish a real-world false-alert rate. Median warm processing time was 4.91 seconds per recording on MPS, with 4.34 seconds of scored footage per wall second in aggregate. This covers decoding and DINOv2 inference under concurrent load. It excludes loading weights and does not establish per-frame latency.
+
+### What did we ship and what remains unverified?
+
+**Answer.** The local player opens out-of-fold DINOv2 examples and accepts an MP4 for either the faster DINOv2 pipeline or the higher-ranking fusion model. It supports synchronized scores, threshold switching, alert jumps and JSON export. Fusion uses the same frame grids as training. We verified both upload paths on MPS. The 160-recording study covers DINOv2 only. Before considering any use while driving, the combined model would need independent continuous replay, a frozen operating rule, representative exposure across lighting and weather, and measured latency on the intended hardware. The project ends at offline research.
+
+### Can we check the selected model on labeled recordings without reusing training clips?
+
+**Answer.** Yes. The fusion fit now saves a separate bundle for each outer fold. Each includes the validation fold, reserved fold, source assignments and both thresholds learned inside the training folds. Replay verifies those assignments, starts at 2 seconds, scores every quarter second and stops before the annotated event. The player continues to use the all-development refit for new uploads.
+
+We ran an MPS integration check with one event and one normal recording per development fold. The recall-targeted rule caught one of four events and flagged four of four normal videos. The stricter rule caught one of four and flagged one of four. These eight clips verify both scoring paths and expose failures. The sample is too small to compare reliability with the 160-recording DINOv2 study. The [audit](scripts/audit.py) checks both cohorts separately, including every timestamp, alert and summary count.
